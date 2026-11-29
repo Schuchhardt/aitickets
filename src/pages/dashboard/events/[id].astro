@@ -26,6 +26,7 @@ import { WAITLIST_TABLE } from "../../../../netlify/lib/waitlist.mjs";
 import { requireDashboardSession } from "../_lib/guard";
 import { identityApproved, loadOrgIdentity, ticketsRequireIdentity, IDENTITY_FREE_PAID_CAPACITY } from "../../../lib/producerIdentity";
 import { canAccessEventByStaff } from "../../../../netlify/lib/event-staff.mjs";
+import { validatorEventPath } from "../../../lib/validatorApp";
 import { functionOccupancy, getEventSummary } from "../../../lib/eventAnalytics";
 import { formatFunctionLabel } from "../../../../netlify/lib/dates.mjs";
 import { categoryIcon } from "../../../components/event/categoryIcons.js";
@@ -114,6 +115,8 @@ const seating = await loadEventSeating(supabaseAdmin, Number(event.id)).catch(()
 const courtesyFunctions = seating.seated ? functionOptions.filter((f) => seating.mapsByDate.has(f.id)) : [];
 
 const publicLink = `/eventos/${event.slug}`;
+// Validar entradas: el validador del evento (pantalla completa, funciona sin conexión)
+const validatorHref = validatorEventPath(event.slug);
 const siteUrl = (siteUrlFromEnv() || Astro.url.origin).replace(/\/+$/, "");
 const activeTickets = (event.event_tickets || []).filter((t: any) => t.status !== "unavailable");
 // Cortesías: el tipo "Cortesía" primero; si el evento todavía no lo tiene, se crea al emitir la primera ("courtesy")
@@ -215,9 +218,9 @@ const canSeeFinance = hasRole(dbUser, [...ORG_ADMIN_ROLES, "finance"]);
                 <Eye size={18} />
             </a>
             <a
-                href={`/dashboard/events/${event.id}/checkin`}
-                title="Check-in"
-                aria-label="Check-in"
+                href={validatorHref}
+                title="Validar entradas"
+                aria-label="Validar entradas"
                 class="flex items-center justify-center h-10 w-10 bg-white border border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition"
             >
                 <ScanLine size={18} />
@@ -509,7 +512,7 @@ const canSeeFinance = hasRole(dbUser, [...ORG_ADMIN_ROLES, "finance"]);
                     )}
                     {/* Aforo en vivo: ingresados por tipo de entrada y función, se refresca sola (get_checkin_stats) */}
                     {m.id === "live-capacity" && (
-                        <LiveCapacityPanel client:visible eventId={Number(event.id)} checkinUrl={`/dashboard/events/${event.id}/checkin`} />
+                        <LiveCapacityPanel client:visible eventId={Number(event.id)} checkinUrl={validatorHref} />
                     )}
                     {/* Credenciales con nombre para imprimir (PDF, filtrable por función) */}
                     {m.id === "credentials" && <CredentialsPrintCard client:visible eventId={Number(event.id)} options={functionOptions} />}
