@@ -545,7 +545,8 @@ watch(status, (s) => s !== "idle" && stopNudge());
             Invitar a alguien
           </button>
         </div>
-        <a v-if="orderUrl" :href="orderUrl" class="ev-link success-link">Ver mi entrada →</a>
+        <!-- En la página de la orden se puede guardar como imagen (por si el correo no llega: email mal escrito o rebotado) -->
+        <a v-if="orderUrl" :href="orderUrl" class="ev-link success-link">Ver y guardar mi entrada →</a>
       </div>
 
       <!-- Ya confirmó en este navegador (card v2): cuándo es, a qué email llegó la entrada y cómo verla -->

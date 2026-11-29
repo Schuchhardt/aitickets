@@ -1,0 +1,52 @@
+---
+// Tarjetas de entrada (TicketInfo.vue) con datos fijos para los e2e sin BD: el botón "Guardar entrada como imagen"
+// (src/lib/ticketImage.js) que dibuja la imagen en el navegador. Mismo marco que /order/<id>.
+// No vive en src/pages: astro.config.mjs la inyecta solo en `astro dev` con E2E_FIXTURES=1.
+//   basico  una entrada con titular, función y lugar
+//   varias  tres entradas de una orden (Entrada N de 3), una ya anulada (sin QR ni botón)
+import Layout from "../../../src/layouts/Layout.astro";
+import TicketInfo from "../../../src/components/TicketInfo.vue";
+import "../../../src/styles/global.css";
+
+export const prerender = false;
+
+const escenario = Astro.params.escenario || "";
+const event = { name: "Fiesta de prueba: Año Nuevo en la Terraza", slug: "e2e-entrada" };
+const base = {
+  functionLabel: "Jueves 31 de diciembre · 22:00 hrs",
+  place: "Terraza Bellavista, Constitución 30, Providencia",
+};
+const SCENARIOS: Record<string, any[]> = {
+  basico: [
+    { id: "00000000-0000-4000-8000-0000000000a1", ticket_name: "Entrada General", attendee_name: "Camila Rojas", qr_code: "e2e0".repeat(16), status: "active" },
+  ],
+  varias: [
+    { id: "00000000-0000-4000-8000-0000000000b1", ticket_name: "Mesa VIP · invitado 1 de 3", attendee_name: "Diego Muñoz", qr_code: "e2e1".repeat(16), status: "active" },
+    { id: "00000000-0000-4000-8000-0000000000b2", ticket_name: "Mesa VIP · invitado 2 de 3", attendee_name: "Valentina Soto", qr_code: "e2e2".repeat(16), status: "active" },
+    { id: "00000000-0000-4000-8000-0000000000b3", ticket_name: "Mesa VIP · invitado 3 de 3", attendee_name: "Ignacio Pérez", qr_code: null, status: "cancelled" },
+  ],
+};
+const tickets = SCENARIOS[escenario];
+if (!tickets) return new Response("Escenario desconocido", { status: 404 });
+---
+
+<Layout title={`Tu entrada: ${event.name} | AI Tickets`} noindex>
+  <main class="min-h-screen bg-gray-50 pt-20 pb-16 px-4 font-[Prompt]">
+    <div class="max-w-xl mx-auto space-y-3">
+      {tickets.map((ticket, index) => (
+        <div data-testid="fixture-ticket">
+          <TicketInfo
+            ticket={ticket}
+            event={event}
+            index={index + 1}
+            total={tickets.length}
+            functionLabel={base.functionLabel}
+            place={base.place}
+            shareUrl={tickets.length > 1 ? `${Astro.url.origin}/ticket/${ticket.id}` : undefined}
+            client:only="vue"
+          />
+        </div>
+      ))}
+    </div>
+  </main>
+</Layout>

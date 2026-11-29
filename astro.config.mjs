@@ -20,6 +20,8 @@ const e2eFixtures = {
       // Sitio de productor con una plantilla completa (src/lib/sitePresets.ts) y contenido de ejemplo
       injectRoute({ pattern: '/__e2e/sitios/[plantilla]', entrypoint: './tests/e2e/fixtures/site-fixture-page.astro', prerender: false });
       injectRoute({ pattern: '/__e2e/sitio-editor', entrypoint: './tests/e2e/fixtures/site-builder-fixture-page.astro', prerender: false });
+      // Tarjeta de la entrada con "Guardar entrada como imagen" (src/lib/ticketImage.js)
+      injectRoute({ pattern: '/__e2e/entrada/[escenario]', entrypoint: './tests/e2e/fixtures/ticket-fixture-page.astro', prerender: false });
     },
   },
 };

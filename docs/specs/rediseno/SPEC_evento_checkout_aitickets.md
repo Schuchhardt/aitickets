@@ -411,6 +411,7 @@ Dominios: `gmail.com, hotmail.com, outlook.com, yahoo.com, icloud.com, live.cl, 
 │  Ver mi entrada →                 │  (link al ticket/QR si existe ruta)
 └───────────────────────────────────┘
 ```
+- "Ver y guardar mi entrada →" lleva a `/order/<id>`, donde cada entrada se puede **guardar como imagen** (ver §6.5).
 - La card cambia de contenido con crossfade + ajuste de altura animado (§10).
 - Confetti: **no**. El check animado basta.
 - Si el usuario recarga: si la sesión/`localStorage` indica que ya está registrado a este evento, mostrar directamente el estado de éxito con "Ya confirmaste tu asistencia."
@@ -530,6 +531,12 @@ Total $21.904            [ Pagar $21.904 con Webpay ]
 - "Te las enviamos a seba@gmail.com. También puedes verlas aquí:" + QR(s) en cards.
 - Acciones: `+ Añadir al calendario`, `↗ Compartir el evento`.
 - Datos: función, lugar con link a mapa, número de orden en `--text-3`.
+- **Guardar entrada como imagen** (cada tarjeta de entrada, `TicketInfo.vue` + `src/lib/ticketImage.js`; también en
+  `/order/<id>` y `/ticket/<id>`): PNG 1080×1920 con el logo de AI Tickets, el evento, la función, el lugar, el tipo
+  de entrada, el titular y el QR. Es la alternativa para quien no recibe el correo (rebota o el email se escribió mal).
+  Se dibuja en el navegador (canvas). En el celular abre la hoja de compartir ("Guardar imagen" → Fotos), en el
+  computador se descarga y en los navegadores dentro de apps (Instagram, Facebook, Gmail…) muestra la imagen para
+  guardarla con una pulsación larga o una captura.
 
 **Rechazo / cancelado:**
 - "El pago no se completó. No se hizo ningún cobro." (si Transbank confirma rechazo/anulación).
@@ -595,7 +602,7 @@ Los links de seguimiento y posts generados por IA (MCP `create_tracking_link`, `
 | rsvp.success_body | Te enviamos tu entrada con QR a {email} |
 | rsvp.success_approval | Recibimos tu solicitud. Te avisamos a {email} cuando el organizador la apruebe. |
 | rsvp.invite | Invitar a alguien |
-| rsvp.view_ticket | Ver mi entrada |
+| rsvp.view_ticket | Ver y guardar mi entrada (tarjeta de éxito); Ver mi entrada (ya confirmado) |
 | rsvp.already | Ya estás inscrito con este email. |
 | rsvp.resend | Reenviar entrada |
 | rsvp.resent | Listo, revisa tu correo. |
