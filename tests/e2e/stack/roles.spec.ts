@@ -50,8 +50,8 @@ function expectedPath(page: string, role: Role): RegExp {
     if (page === "/dashboard/promote/ads") return EMR.includes(role) ? /^\/dashboard\/promote\/?$/ : /^\/dashboard\/?$/;
     // Crear anuncio exige además los anuncios habilitados (en el stack están apagados): vuelve a la pestaña de anuncios
     if (page === "/dashboard/promote/ads/create") return /^\/dashboard\/promote\/?$/;
-    // A Puerta, el check-in de un evento la lleva al validador de ese evento
-    if (page === "/dashboard/events/:id/checkin" && role === "validator") return /^\/validador\/[a-z0-9-]+\/?$/;
+    // El check-in antiguo del panel lleva al validador de ese evento (a todos los roles de check-in)
+    if (page === "/dashboard/events/:id/checkin") return /^\/validador\/[a-z0-9-]+\/?$/;
     return new RegExp(`^${page.replace(":id", "\\d+")}/?$`);
   }
   if (page === "/validador") return /^\/dashboard\/?$/;

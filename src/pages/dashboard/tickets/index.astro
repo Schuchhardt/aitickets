@@ -19,7 +19,9 @@ import {
     XCircle,
     Search,
     Download,
+    QrCode,
 } from "lucide-vue-next";
+import { VALIDATOR_APP_PATH } from "../../../lib/validatorApp";
 
 const guard = await requireDashboardSession(Astro, EVENT_MANAGER_ROLES);
 if (!guard.ok) return guard.response;
@@ -315,6 +317,15 @@ function formatDate(dateString: string | null): string {
                     Gestiona las entradas vendidas de todos tus eventos.
                 </p>
             </div>
+            <!-- Validador de entradas (app de puerta: pantalla completa y sin conexión, src/lib/validatorApp.ts) -->
+            <a
+                href={VALIDATOR_APP_PATH}
+                class="inline-flex items-center justify-center gap-2 shrink-0 px-4 py-2.5 rounded-lg bg-black text-white text-sm font-medium hover:bg-gray-800 transition"
+                data-testid="open-validator"
+            >
+                <QrCode class="w-4 h-4" />
+                Validar entradas
+            </a>
         </div>
 
         <!-- Tabs -->
