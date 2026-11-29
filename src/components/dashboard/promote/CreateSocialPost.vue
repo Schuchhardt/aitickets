@@ -19,11 +19,16 @@ const props = defineProps({
 const events = ref(JSON.parse(props.eventsJson))
 const accounts = ref(JSON.parse(props.accountsJson))
 
-const currentStep = ref(1)
 const totalSteps = 4
 
+// Evento preseleccionado (?event=<id>): solo si está en la lista (publicado y de esta organización).
+// Con evento ya elegido se parte en el paso 2; "Atrás" vuelve al paso 1 para cambiarlo.
+const preSelectedId = parseInt(props.preSelectedEventId, 10)
+const hasPreSelectedEvent = events.value.some(e => e.id === preSelectedId)
+const currentStep = ref(hasPreSelectedEvent ? 2 : 1)
+
 // Form state
-const selectedEventId = ref(props.preSelectedEventId ? parseInt(props.preSelectedEventId) : null)
+const selectedEventId = ref(hasPreSelectedEvent ? preSelectedId : null)
 const postContent = ref('')
 const imageUrls = ref([])
 const selectedPlatforms = ref([])
@@ -325,7 +330,14 @@ const selectedTone = ref('')
         <!-- Content Editor -->
         <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4 md:p-6">
           <h2 class="text-xl font-bold mb-1">Escribe tu publicación</h2>
-          <p class="text-gray-500 text-sm mb-6">Escribe el contenido o genera con IA.</p>
+          <p class="text-gray-500 text-sm mb-6">
+            <template v-if="selectedEvent">
+              Para <span class="font-medium text-gray-800">{{ selectedEvent.title || selectedEvent.name }}</span>
+              · <button type="button" class="underline hover:text-black" @click="currentStep = 1">Cambiar evento</button>
+              ·
+            </template>
+            Escribe el contenido o genera con IA.
+          </p>
 
           <!-- AI Text Generation -->
           <div class="mb-4 p-4 bg-gradient-to-r from-purple-50 to-blue-50 rounded-xl border border-purple-100">
