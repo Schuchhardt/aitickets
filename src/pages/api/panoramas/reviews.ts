@@ -100,6 +100,11 @@ export const POST: APIRoute = async ({ request }) => {
     const live = (dates || []).filter((d: any) => d.status !== "cancelled");
     if (!live.some((d: any) => d.event_date <= today)) return jsonResponse({ message: "Podrás contar cómo estuvo cuando el evento haya empezado." }, 400);
     if (dateId !== null && !(dates || []).some((d: any) => Number(d.id) === dateId)) return jsonResponse({ message: "Esa función no es de este evento." }, 400);
+    // Igual que el formulario (panoramas/evento/[slug].astro): solo funciones que ya empezaron y no se cancelaron.
+    // Sin esto, un comentario aprobado saldría como "Fue el <fecha futura o cancelada>" con el sello de verificado.
+    if (dateId !== null && !live.some((d: any) => Number(d.id) === dateId && d.event_date <= today)) {
+      return jsonResponse({ message: "Esa función todavía no ocurre o fue cancelada: elige una a la que hayas ido." }, 400);
+    }
     const eventDateId = dateId ?? (live.length === 1 ? Number(live[0].id) : null);
 
     const { data: existing, error: xErr } = await supabase
