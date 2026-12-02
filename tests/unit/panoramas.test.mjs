@@ -239,6 +239,7 @@ describe('POST /api/panoramas/reviews', () => {
     expect((await send({ event_id: '3' })).status).toBe(404)
     expect((await send({ event_id: '2', date_id: null })).status).toBe(400) // el 28-11 todavía no ocurre
     expect((await send({ date_id: '21' })).status).toBe(400)
+    expect((await send({ date_id: '12' })).status).toBe(400) // función del mismo evento que todavía no ocurre (5-12)
     expect(db.tables.aitickets_panorama_reviews).toHaveLength(0)
     expect(db.storage.files.size).toBe(0)
   })
@@ -306,6 +307,29 @@ describe('MCP de admin: moderación', () => {
     expect(rows[beto].moderation_note).toMatch(/\[2026-11-26\] Mismo archivo/)
     const d = await P.loadPanoramaDetail(db, 1, '2026-11-26')
     expect(d.reviews.map((x) => x.comment)).toEqual(['Muy buena fiesta.'])
+  })
+
+  it('moderate_panorama_reviews: rechazar un comentario ya publicado vacía la caché de las páginas; rechazar uno pendiente no', async () => {
+    const [ana, beto] = await seed()
+    vi.stubEnv('NETLIFY_PURGE_API_TOKEN', 'token-de-prueba')
+    vi.stubEnv('SITE_ID', 'site-1')
+    const purges = []
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      purges.push({ url: String(url), body: JSON.parse(init.body) })
+      return new Response('{}', { status: 202 })
+    }))
+    try {
+      const reason = 'Validación de comprobantes de panoramas'
+      await run('moderate_panorama_reviews', { reason, reviews: [{ id: beto, action: 'reject' }] })
+      expect(purges).toHaveLength(0)
+      await run('moderate_panorama_reviews', { reason, reviews: [{ id: ana, action: 'approve' }] })
+      expect(purges).toHaveLength(1)
+      await run('moderate_panorama_reviews', { reason, reviews: [{ id: ana, action: 'reject', note: 'Comprobante falso' }] })
+      expect(purges).toHaveLength(2)
+      expect(purges[1].body.cache_tags).toEqual(['panorama-pages'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('register/update_external_event: campos públicos y public_url; una importación no cambia la visibilidad', async () => {

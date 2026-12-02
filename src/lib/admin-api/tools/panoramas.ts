@@ -234,6 +234,9 @@ const moderatePanoramaReviews: AdminToolDef = {
         if (error) dbError(error);
         const byId = new Map<string, any>((rows || []).map((r: any) => [String(r.id).toLowerCase(), r]));
         const totals = { approved: 0, rejected: 0, hidden: 0, reopened: 0, proofs_deleted: 0, errors: 0 };
+        // Algo de lo que se ve en la página pública cambió: se publicó un comentario o se bajó uno que estaba publicado
+        // (también al rechazar uno ya aprobado, o al corregir el texto de uno aprobado).
+        let publicChanged = false;
         const results: any[] = [];
         const now = new Date().toISOString();
         const today = todayChile();
@@ -267,13 +270,14 @@ const moderatePanoramaReviews: AdminToolDef = {
                 results.push({ id: r.id, status: "error", error: uErr.message });
                 continue;
             }
+            if (r.status === "approved" || next === "approved") publicChanged = true;
             if (item.action === "approve") totals.approved += 1;
             else if (item.action === "reject") totals.rejected += 1;
             else if (item.action === "hide") totals.hidden += 1;
             else totals.reopened += 1;
             results.push({ id: r.id, before: r.status, after: next, ...(warnings.length ? { warnings } : {}) });
         }
-        if (totals.approved || totals.hidden || totals.reopened) await purgeCacheTags([PANORAMA_PAGES_TAG]);
+        if (publicChanged || totals.approved || totals.hidden || totals.reopened) await purgeCacheTags([PANORAMA_PAGES_TAG]);
         return { ...totals, results, note: totals.approved ? "Los publicados se ven en la página del evento en unos segundos (public_url de list_panorama_reviews)." : undefined };
     },
 };
