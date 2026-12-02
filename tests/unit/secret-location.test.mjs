@@ -195,6 +195,35 @@ describe('aviso programado cuando se revela', () => {
     expect(await sendSecretLocationReveals(db, { ...deps(sent), now: at('2026-12-05T16:25:00') })).toEqual({ sent: 0, events: 0 })
   })
 
+  it('con más avisados que el tope de filas de PostgREST no le repite el correo a nadie', async () => {
+    seedReveal()
+    const MAX_ROWS = 2
+    for (let n = 4; n <= 8; n++) {
+      db.tables.event_attendees.push({ id: `a${n}`, event_id: 10, attendee_id: n, event_order_id: `o${n}`, status: 'active', created_at: '2026-11-10T12:00:00Z', attendees: { id: n, first_name: `P${n}`, last_name: '', email: `p${n}@x.cl` }, event_tickets: { event_date_id: null }, event_orders: null })
+    }
+    // Como PostgREST: una consulta nunca devuelve más de MAX_ROWS filas, pida lo que pida
+    const from = db.from.bind(db)
+    db.from = (table) => {
+      const builder = from(table)
+      const then = builder.then.bind(builder)
+      builder.then = (resolve, reject) =>
+        then((res) => resolve(Array.isArray(res?.data) ? { ...res, data: res.data.slice(0, MAX_ROWS) } : res), reject)
+      return builder
+    }
+    const paged = async (q) => {
+      const rows = []
+      for (let i = 0; ; i += MAX_ROWS) {
+        const { data } = await q().range(i, i + MAX_ROWS - 1)
+        rows.push(...(data || []))
+        if (!data || data.length < MAX_ROWS) return rows
+      }
+    }
+    const sent = []
+    expect(await sendSecretLocationReveals(db, { ...deps(sent), fetchAllRows: paged, now: at('2026-12-05T16:10:00') })).toEqual({ sent: 6, events: 1 })
+    expect(await sendSecretLocationReveals(db, { ...deps(sent), fetchAllRows: paged, now: at('2026-12-05T16:25:00') })).toEqual({ sent: 0, events: 0 })
+    expect(sent.flatMap((m) => m.to)).toHaveLength(6)
+  })
+
   it('sin la columna de horas (migración pendiente) no hace nada', async () => {
     seedReveal()
     db.failOn('events', 'select', { code: '42703', message: 'column events.secret_location_reveal_hours does not exist' })
