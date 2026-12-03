@@ -466,6 +466,65 @@ describe('cortes automáticos', () => {
     expect(patch.body.buttons).toEqual([])
   })
 
+  it('varias funciones: al empezar una se planifica la siguiente y el DM de los posts ya creados pasa a nombrarla', async () => {
+    // Estreno el domingo 8 a las 12:00 y dos funciones más (como una obra de viernes a domingo)
+    db.tables.events[0].event_dates = [
+      { date: '2026-11-08', start_time: '12:00:00' },
+      { date: '2026-11-09', start_time: '19:00:00' },
+      { date: '2026-11-10', start_time: '19:00:00' },
+    ]
+    await activate()
+    const view = await call('get_social_series', { event_id: 2296 })
+    expect(view.dm_preview).toBe('¡Hola! Aquí están tus entradas para Concierto de Primavera: la próxima función es el domingo 8 de noviembre a las 12:00. Toca «Comprar entradas» aquí abajo para elegir tu función 👇')
+    expect(view.later_functions.starts_local).toEqual(['2026-11-09T19:00', '2026-11-10T19:00'])
+    expect(view.slots.at(-1).publish_local).toBe('2026-11-08T09:00')
+
+    // Un post del feed y una historia ya publicados, con su DM creado hacia el estreno
+    const post = slots().find((s) => s.kind === 'feed_post')
+    const story = slots().find((s) => s.kind === 'story')
+    Object.assign(post, { status: 'published', zernio_automation_id: 'auto-post-1' })
+    Object.assign(story, { status: 'published', zernio_automation_id: 'auto-story-1' })
+
+    setNow(local('2026-11-08', '12:30'))
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('replanned:siguiente función')
+    expect(series().anchor_starts_at).toBe(local('2026-11-09', '19:00'))
+    // Faltan más de 24 h: historia y post de la víspera (19:30) y la historia del día a las 09:00
+    expect(slots().filter((s) => s.status === 'planned').map((s) => [s.kind, s.publish_at])).toEqual([
+      ['feed_post', local('2026-11-08', '19:30')],
+      ['story', local('2026-11-08', '19:30')],
+      ['story', local('2026-11-09', '09:00')],
+    ])
+
+    const patchOf = (id) => zernioCalls.filter((c) => c.method === 'PATCH' && c.path === `/comment-automations/${id}`).at(-1)
+    expect(patchOf('auto-post-1').body.dmMessage).toBe('¡Hola! Aquí están tus entradas para Concierto de Primavera: la próxima función es el lunes 9 de noviembre a las 19:00. Toca «Comprar entradas» aquí abajo para elegir tu función 👇')
+    expect(patchOf('auto-post-1').body.buttons[0].url).toContain('ref=ig-post-dm')
+    expect(patchOf('auto-story-1').body.buttons[0].url).toContain('ref=ig-story-dm')
+
+    // Última función (falta menos de un día): solo la historia del día, y el DM vuelve a nombrar una sola fecha
+    setNow(local('2026-11-09', '19:30'))
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('replanned:siguiente función')
+    expect(slots().filter((s) => s.status === 'planned').map((s) => [s.kind, s.publish_at])).toEqual([['story', local('2026-11-10', '09:00')]])
+    expect(patchOf('auto-post-1').body.dmMessage).toBe('¡Hola! Aquí están tus entradas para Concierto de Primavera, el martes 10 de noviembre a las 19:00. Toca «Comprar entradas» aquí abajo 👇')
+    expect((await call('get_social_series', { event_id: 2296 })).later_functions).toBeNull()
+  })
+
+  it('volvieron entradas después de agotarse: el DM de los posts deja de responder "agotado" y recupera el botón', async () => {
+    await activate()
+    const post = slots().find((s) => s.kind === 'feed_post')
+    Object.assign(post, { status: 'published', zernio_automation_id: 'auto-post-9' })
+    setNow(local('2026-11-02', '10:00'))
+    db.tables.event_tickets[0].total_quantity = 67
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('sold_out')
+    const patchOf = () => zernioCalls.filter((c) => c.method === 'PATCH' && c.path === '/comment-automations/auto-post-9').at(-1)
+    expect(patchOf().body.buttons).toEqual([])
+
+    db.tables.event_tickets[0].total_quantity = 350
+    setNow(local('2026-11-02', '11:00'))
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('replanned:volvieron entradas')
+    expect(patchOf().body.dmMessage).toMatch(/Aquí están tus entradas para Concierto de Primavera, el domingo 8 de noviembre/)
+    expect(patchOf().body.buttons).toEqual([expect.objectContaining({ title: 'Comprar entradas', url: expect.stringContaining('ref=ig-post-dm') })])
+  })
+
   it('Instagram desconectado: pausa y avisa; al reconectar reanuda desde hoy', async () => {
     await activate()
     db.tables.social_accounts[0].status = 'expired'

@@ -44,7 +44,7 @@ import { IMAGE_BUCKET } from "./imageStorage";
 import { isCourtesyOrder, isTransferOrder } from "./orderKinds";
 import { siteUrl as orgSiteUrl } from "./sites";
 import {
-    choosePublishTime, DEFAULT_CADENCE, DEFAULT_KEYWORD, EXTRA_NETWORKS, expandNetworkSlots, normalizeCadence, nextFunctionStart, planSlots, reelSlot,
+    choosePublishTime, DEFAULT_CADENCE, DEFAULT_KEYWORD, EXTRA_NETWORKS, expandNetworkSlots, functionStarts, normalizeCadence, nextFunctionStart, planSlots, reelSlot,
     type CadenceConfig, type ExtraNetwork, type PlannedSlot, type SeriesPlatform,
 } from "./socialSeriesCadence";
 import { longDateLabel, renderPiece, type BaseImageOptions, type PieceData } from "./socialSeriesRender";
@@ -563,8 +563,15 @@ export function dmMessageFor(series: any, event: any, anchor: Date | null, link:
         return (button ? custom : `${custom} ${link}`).slice(0, 640);
     }
     const labels = anchor ? eventLabels(event, anchor) : null;
-    const when = labels ? `, el ${labels.dateLabel} a las ${labels.startTime}` : "";
     const name = labels?.name || event.name;
+    // Quedan más funciones después de la que cuenta la serie: se nombra como la próxima y el link sirve para elegir
+    const later = anchor ? functionStarts(event?.event_dates || []).filter((d) => d.getTime() > anchor.getTime() + 60_000).length : 0;
+    if (labels && later > 0) {
+        const next = `la próxima función es el ${labels.dateLabel} a las ${labels.startTime}`;
+        if (button) return `¡Hola! Aquí están tus entradas para ${name}: ${next}. Toca «Comprar entradas» aquí abajo para elegir tu función 👇`.slice(0, 640);
+        return `¡Hola! Aquí están tus entradas para ${name}: ${next}. Elige tu función aquí: ${link}`.slice(0, 640);
+    }
+    const when = labels ? `, el ${labels.dateLabel} a las ${labels.startTime}` : "";
     if (button) return `¡Hola! Aquí están tus entradas para ${name}${when}. Toca «Comprar entradas» aquí abajo 👇`.slice(0, 640);
     return `¡Hola! Aquí están tus entradas para ${name}${when}: ${link}`.slice(0, 640);
 }
@@ -1191,6 +1198,32 @@ async function removePostAutomations(supabase: any, seriesId: number) {
     }
 }
 
+/**
+ * Pone al día el DM de las automatizaciones ya creadas (posts del feed, reels e historias publicadas). Cada una guarda
+ * el texto con que se creó: sin esto, al pasar a la siguiente función los comentarios en los posts de la semana
+ * seguían recibiendo la fecha de la función anterior, y si volvían a haber entradas después de agotarse seguían
+ * respondiendo "agotado" y sin botón. Una que falla no frena a las demás.
+ */
+async function refreshSlotAutomations(supabase: any, series: any, event: any, origin: string): Promise<number> {
+    const anchor = series.anchor_starts_at ? new Date(series.anchor_starts_at) : null;
+    const slots = (await loadSlots(supabase, series.id)).filter((s) => s.zernio_automation_id);
+    let updated = 0;
+    for (const s of slots) {
+        const ref = s.platform === "facebook" ? DM_REFS.facebook_post : s.kind === "story" ? DM_REFS.story : DM_REFS.post;
+        const link = dmTrackingUrl(origin, event.slug || "", ref);
+        try {
+            await zernioRequest(`/comment-automations/${encodeURIComponent(s.zernio_automation_id)}`, {
+                method: "PATCH",
+                body: { dmMessage: dmMessageFor(series, event, anchor, link, { button: true }), buttons: linkButton(link) },
+            });
+            updated++;
+        } catch (err: any) {
+            console.warn(`social series ${series.id}: DM del slot ${s.id}:`, err?.message || err);
+        }
+    }
+    return updated;
+}
+
 async function completeSeries(supabase: any, series: any, origin: string) {
     await removePostAutomations(supabase, series.id);
     await supabase.from(SERIES_TABLE).update({ status: "completed", completed_at: nowIso(), updated_at: nowIso() }).eq("id", series.id).in("status", ["active", "paused"]);
@@ -1329,6 +1362,7 @@ export async function reconcileSeries(supabase: any, series: any, origin: string
         const plan = planSlots({ anchorStart: anchor, now, publishTime: publishTimeOf(current), feedPosts: current.feed_posts_enabled, config });
         await insertSlots(supabase, current, plan, anchor, { event });
         await syncStoryAutomation(supabase, current.zernio_account_id, origin).catch(() => {});
+        await refreshSlotAutomations(supabase, current, event, origin).catch((err: any) => console.warn(`social series ${series.id}: DM de los posts:`, err?.message || err));
         return `replanned:${replanReason}`;
     }
     // Automatización de historias pendiente (falló al aprobar)

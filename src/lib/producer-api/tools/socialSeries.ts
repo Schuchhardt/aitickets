@@ -10,7 +10,7 @@ import { eventDashboardUrl, eventIdSchema, eventPublicUrl, loadOwnedEvent, local
 import { serverEnv } from "../../../pages/api/_lib/server-utils";
 import { previewLink } from "../../socialSeriesPreview";
 import * as S from "../../socialSeries";
-import { EXTRA_NETWORKS, expandNetworkSlots, normalizeCadence, type SeriesPlatform } from "../../socialSeriesCadence";
+import { EXTRA_NETWORKS, expandNetworkSlots, functionStarts, normalizeCadence, type SeriesPlatform } from "../../socialSeriesCadence";
 import { pieceText } from "../../socialSeriesRender";
 import { ZernioError, friendlyAdsError } from "../../../../netlify/lib/zernio-ads.mjs";
 
@@ -166,6 +166,8 @@ export async function seriesView(ctx: ToolContext, eventId: number, { refreshSta
     const dms = series && !draftLike && refreshStats ? await S.refreshDmStats(supabase, series, slots).catch(() => series.dm_stats || null) : series?.dm_stats || null;
     const tickets = await S.ticketState(supabase, event, config).catch(() => null);
     const anchor = series?.anchor_starts_at ? new Date(series.anchor_starts_at) : S.anchorFor(event);
+    // Funciones después de la que cuenta la serie: sus piezas se planifican recién cuando empieza la anterior
+    const laterFunctions = anchor ? functionStarts(event.event_dates || []).filter((d) => d.getTime() > anchor.getTime() + 60_000) : [];
     const storyLink = S.dmTrackingUrl(ctx.origin, event.slug || "", S.DM_REFS.story);
     const baseImage = S.baseImageUrlFor(live, event);
     // Avisos no bloqueantes (no impiden activar ni frenan la serie): el reel activado sin video
@@ -212,6 +214,15 @@ export async function seriesView(ctx: ToolContext, eventId: number, { refreshSta
         slots: shown.map(present),
         slot_counts: counts,
         next_slot: next ? present(next) : null,
+        later_functions: laterFunctions.length
+            ? {
+                  starts_local: laterFunctions.map((d) => localDateTime(d)),
+                  note:
+                      "Las piezas de estas funciones todavía no aparecen en slots: cuando empieza una función, la difusión se recalcula sola hacia la siguiente " +
+                      `(si falta menos de un día, la historia del día a las ${config.event_day_time}; si falta más, también las de los días anteriores) ` +
+                      "y el DM de las historias y de los posts ya publicados pasa a nombrar esa función.",
+              }
+            : null,
         preview_note: PREVIEW_NOTE,
         dms: dms ? { ...S.presentDmStats(dms, await S.dmVisits(supabase, Number(event.id)).catch(() => null)), note: S.DM_STATS_NOTE } : null,
         attributed_sales: await S.attributedSales(supabase, [Number(event.id)]),
@@ -255,7 +266,9 @@ const getSocialSeries: ToolDef = {
         "al productor (ver preview_note); image_url queda vacío hasta que se genera la final, unas 2 h antes. Responde \"¿cómo va mi difusión?\", \"¿por qué no llegan DMs?\" y \"¿cómo se va a ver?\". " +
         "blockers impiden activar; notices son avisos que no bloquean (p. ej. reel_without_video: el reel está activado pero el evento no tiene " +
         "video vertical de 3 a 60 s, así que no saldrá reel; reel_video_missing: hay un reel programado sin video que sirva; reel_fallback: sin video, se arma un reel con la portada y las fotos de la galería; reel_pending: la difusión activa no tenía reel y se agrega en minutos; network_traffic_facebook / network_traffic_tiktok: la difusión activa recibe visitas desde una red que no está conectada; conectarla sirve para las próximas difusiones, la activa no cambia). reel.source dice de dónde sale el reel (video, fallback o null). Cada aviso trae " +
-        "cta.url (subir el video en el panel del evento, o conectar la red en Promocionar): díselo al productor.",
+        "cta.url (subir el video en el panel del evento, o conectar la red en Promocionar): díselo al productor. Con varias funciones, slots " +
+        "llega solo hasta la función que cuenta la serie (series.anchor_local); later_functions lista las siguientes, que se planifican solas " +
+        "cuando empieza la anterior: que no tengan slots todavía no significa que no se vaya a publicar nada para ellas.",
     scope: "read",
     annotations: { readOnlyHint: true },
     inputSchema: { type: "object", required: ["event_id"], additionalProperties: false, properties: { event_id: eventIdSchema } },
