@@ -215,8 +215,12 @@ export async function sendSecretLocationReveals(supabase, { now = new Date(), se
   for (const { event, fn, at } of due) {
     const eventDates = (dates || []).filter((d) => String(d.event_id) === String(event.id))
     const firstId = [...eventDates].sort((a, b) => (functionStart(a)?.getTime() || 0) - (functionStart(b)?.getTime() || 0))[0]?.id
-    const { data: logged } = await supabase.from('notification_log').select('attendee_id').eq('event_id', event.id).eq('type', NOTIFICATION_TYPE)
-    const already = new Set((logged || []).map((r) => r.attendee_id))
+    // Paginado: PostgREST corta en max-rows (1.000) sin avisar, y con la lista de avisados incompleta el resto
+    // volvería a recibir el correo en cada turno mientras dure la ventana
+    const logged = await fetchAllRows(() =>
+      supabase.from('notification_log').select('id, attendee_id').eq('event_id', event.id).eq('type', NOTIFICATION_TYPE).order('id', { ascending: true })
+    )
+    const already = new Set(logged.map((r) => r.attendee_id))
     const rows = await fetchAllRows(() =>
       supabase
         .from('event_attendees')

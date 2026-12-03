@@ -301,6 +301,24 @@ describe('GET /api/get-event-attendees', () => {
     }
     expect(writes()).toEqual([])
   })
+
+  it('pide end_time de las funciones: el escáner calcula con ella las que pasan la medianoche, igual que el servidor', async () => {
+    const from = db.from.bind(db)
+    let columns = null
+    db.from = (table) => {
+      const builder = from(table)
+      if (table === 'event_dates') {
+        const select = builder.select
+        builder.select = (cols, opts) => {
+          columns = cols
+          return select(cols, opts)
+        }
+      }
+      return builder
+    }
+    expect((await call(10, login('validator').cookie)).status).toBe(200)
+    expect(String(columns).split(',').map((c) => c.trim())).toEqual(expect.arrayContaining(['id', 'date', 'start_time', 'end_time']))
+  })
 })
 
 // ---------------------------------------------------------------------------

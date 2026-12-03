@@ -57,13 +57,30 @@ async function sendPushWhere(column, value, notification) {
     const vapid = getVapid()
     if (!vapid || value == null) return EMPTY
     const supabase = getSupabaseAdmin()
-    const { data: subs, error } = await supabase.from(TABLE).select('id, endpoint, p256dh, auth').eq(column, value)
+    const { data: subs, error } = await supabase.from(TABLE).select('id, user_id, endpoint, p256dh, auth').eq(column, value)
     if (error) {
       console.warn('push: no se pudieron leer las suscripciones:', error.message)
       return EMPTY
     }
     if (!subs?.length) return EMPTY
-    return await sendToSubscriptions(supabase, vapid, subs, notification)
+    let targets = subs
+    if (column === 'organization_id') {
+      // Un miembro desactivado (Equipo → desactivar, remove_member) ya no entra al panel: tampoco debe seguir
+      // recibiendo ventas ni mensajes de compradores en el navegador donde activó los avisos.
+      const { data: inactive, error: usersError } = await supabase
+        .from('users')
+        .select('auth_user_id')
+        .eq('organization_id', value)
+        .eq('active', false)
+      if (usersError) {
+        console.warn('push: no se pudo revisar el equipo de la organización:', usersError.message)
+        return EMPTY
+      }
+      const blocked = new Set((inactive || []).map((u) => u.auth_user_id).filter(Boolean))
+      targets = subs.filter((sub) => !blocked.has(sub.user_id))
+      if (!targets.length) return EMPTY
+    }
+    return await sendToSubscriptions(supabase, vapid, targets, notification)
   } catch (err) {
     console.warn('push: error enviando notificaciones:', err?.message || err)
     return EMPTY

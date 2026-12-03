@@ -49,7 +49,9 @@ export default async function handler(req) {
 
     const { data: dates } = await supabase
       .from('event_dates')
-      .select('id, date, start_time')
+      // end_time: el escáner decide con ella hasta cuándo sigue una función que pasa la medianoche (igual que el
+      // servidor y que el escáner por link de puerta)
+      .select('id, date, start_time, end_time')
       .eq('event_id', eventId)
       .order('date', { ascending: true })
       .order('start_time', { ascending: true })

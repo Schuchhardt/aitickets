@@ -121,6 +121,27 @@ describe('netlify/lib/push.mjs', () => {
     expect(db.tables[TABLE].map((s) => s.id)).toEqual([1, 3])
   })
 
+  it('no avisa a los miembros desactivados de la organización', async () => {
+    seed()
+    db.tables.users = [
+      { id: 1, organization_id: 10, auth_user_id: 'u1', active: true },
+      { id: 2, organization_id: 10, auth_user_id: 'u2', active: false },
+      // Mismo usuario de Auth desactivado en OTRA organización: no afecta a la 10
+      { id: 3, organization_id: 20, auth_user_id: 'u1', active: false },
+    ]
+    const r = await sendPushToOrg(10, { title: 'Nueva venta', body: '$15.000 CLP' })
+    expect(r).toEqual({ sent: 1, failed: 0, cleaned: 0 })
+    expect(webpush.sendNotification.mock.calls.map(([sub]) => sub.endpoint)).toEqual(['https://push/ok'])
+  })
+
+  it('no envía nada si no se puede revisar el equipo', async () => {
+    seed()
+    db.tables.users = []
+    db.failOn('users', 'select', { code: 'XX000', message: 'falló' })
+    expect(await sendPushToOrg(10, { title: 'x' })).toEqual({ sent: 0, failed: 0, cleaned: 0 })
+    expect(webpush.sendNotification).not.toHaveBeenCalled()
+  })
+
   it('no hace nada sin claves VAPID', async () => {
     seed()
     vi.stubEnv('VAPID_PRIVATE_KEY', '')
