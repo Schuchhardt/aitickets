@@ -6,6 +6,7 @@ import EventDetails from "../components/EventDetails.vue";
 import Layout from '../layouts/Layout.astro';
 import "../styles/global.css";
 import { getSupabaseAdmin } from "../lib/auth-helpers";
+import { loadAttendeeEvent, functionsForTickets, upcomingFirst } from "../lib/attendeePage";
 import { sendTicketsEmail } from "./api/_lib/server-utils";
 import { LEGAL } from "../lib/legal";
 import { verifyFlowReturnToken } from "../../netlify/lib/payments/flow.mjs";
@@ -102,6 +103,9 @@ let tickets: any[] = [];
 let totalPaid = 0;
 let purchase: any = null;      // payload GA4 `purchase` (solo si está pagada)
 let purchaseData: any = null;  // resumen para localStorage ("Mis entradas")
+// Evento con sus funciones (src/lib/attendeePage.ts): la tarjeta de cada entrada, y la imagen que se descarga desde
+// ella, muestran la función de esa entrada y no la fecha de inicio del evento
+let attendeeEvent: any = null;
 
 const formData = await request.formData();
 const token = formData.get('token');
@@ -119,7 +123,7 @@ if (typeof token === 'string' && token) {
       if (!commerceOrder) {
         paymentStatusMessage = 'No encontramos tu orden. Por favor, contacta a soporte.';
       } else {
-        const ORDER_COLS = 'id, status, event_id, amount, ticket_fee, total_payment, ticket_qty, ticket_details, created_at, email_sent_at, buyer_first_name, buyer_email';
+        const ORDER_COLS = 'id, status, event_id, amount, ticket_fee, total_payment, ticket_qty, ticket_details, created_at, email_sent_at, buyer_first_name, buyer_last_name, buyer_email';
         let { data: orderData, error: orderError }: { data: any; error: any } = await supabase
           .from('event_orders')
           .select(`${ORDER_COLS}, service_fee_tax`)
@@ -147,16 +151,34 @@ if (typeof token === 'string' && token) {
           if (orderData.status === 'paid') {
             state = 'paid';
             paymentStatusMessage = '¡Gracias por tu compra! Tu pago fue confirmado.';
-            const { data: ticketsInfo } = await supabase
-              .from('event_attendees')
-              .select('id, qr_code, status, event_tickets ( ticket_name )')
-              .eq('event_order_id', orderData.id);
-            tickets = (ticketsInfo || []).map((t: any) => ({
-              id: t.id,
-              qr_code: t.qr_code,
-              status: t.status,
-              ticket_name: t.event_tickets?.ticket_name || 'Entrada',
-            }));
+            // Titular de cada QR (holder_name: columna opcional en una base sin migrar) y función de su entrada
+            const selectTickets = (extra: string) =>
+              supabase.from('event_attendees').select(`id, qr_code, status,${extra} event_tickets ( ticket_name, event_date_id )`).eq('event_order_id', orderData.id);
+            let { data: ticketsInfo, error: ticketsError }: { data: any[] | null; error: any } = await selectTickets(' holder_name,');
+            if (ticketsError) ({ data: ticketsInfo } = await selectTickets(''));
+            if (ticketsInfo?.length) {
+              try {
+                attendeeEvent = await loadAttendeeEvent(supabase, orderData.event_id);
+              } catch (err: any) {
+                console.warn('payment-confirmation: sin funciones del evento:', err?.message || err);
+              }
+            }
+            const buyerName = `${orderData.buyer_first_name || ''} ${orderData.buyer_last_name || ''}`.trim();
+            // Como la página de la orden: la función de cada entrada o, si sirve para todas, la única del evento
+            const functions = attendeeEvent ? upcomingFirst(functionsForTickets(attendeeEvent, (ticketsInfo || []).map((t: any) => t.event_tickets?.event_date_id ?? null))) : [];
+            tickets = (ticketsInfo || []).map((t: any) => {
+              const functionId = t.event_tickets?.event_date_id ?? null;
+              const fn = attendeeEvent && functionId != null ? functionsForTickets(attendeeEvent, [functionId])[0] : functions.length === 1 ? functions[0] : null;
+              return {
+                id: t.id,
+                qr_code: t.qr_code,
+                status: t.status,
+                ticket_name: t.event_tickets?.ticket_name || 'Entrada',
+                attendee_name: t.holder_name || buyerName,
+                functionLabel: fn?.label || '',
+                place: fn?.place || '',
+              };
+            });
             if (!orderData.email_sent_at && tickets.length) {
               const mail = await sendTicketsEmail(new URL(request.url), orderData.id);
               if (!mail.ok) console.error(`payment-confirmation: no se pudo enviar el correo de la orden ${orderData.id} (${mail.status})`);
@@ -221,6 +243,9 @@ if (typeof token === 'string' && token) {
 }
 
 const orderUrl = order ? `/order/${order.id}` : null;
+// Con las funciones cargadas, la fecha y el lugar de cada tarjeta salen de su función (functionLabel/place), como en
+// /order/<id>; sin ellas, de la fecha de inicio y el lugar del evento
+const ticketEvent = attendeeEvent && eventData ? { name: eventData.name, slug: eventData.slug } : eventData;
 // "Intentar de nuevo": vuelve al paso "Pagar" del checkout con la misma selección (los datos del comprador los
 // recuerda el navegador). Si las entradas ya no están a la venta, el checkout cae al paso 1.
 const retryLines = Array.isArray(order?.ticket_details) ? order.ticket_details : [];
@@ -276,8 +301,16 @@ const body = state === 'paid'
 
       {state === 'paid' && tickets.length > 0 && (
         <div class="pc-tickets">
-          {tickets.map((ticketItem: any) => (
-            <TicketInfo ticket={ticketItem} event={eventData} client:only />
+          {tickets.map((ticketItem: any, index: number) => (
+            <TicketInfo
+              ticket={ticketItem}
+              event={ticketEvent}
+              index={index + 1}
+              total={tickets.length}
+              functionLabel={ticketItem.functionLabel}
+              place={ticketItem.place}
+              client:only
+            />
           ))}
         </div>
       )}

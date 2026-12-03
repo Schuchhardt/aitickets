@@ -3,7 +3,12 @@
 // lugar y titular, autocontenida para que sirva como captura de pantalla en la puerta. "PDF" descarga la tarjeta.
 // Con shareUrl (la página /ticket/<id> de esta entrada), "Compartir" la manda por WhatsApp, correo, etc.: así quien
 // compró varias (o una mesa) le pasa a cada invitado su propio QR.
-import { ref, computed } from 'vue';
+// "Guardar entrada como imagen" (src/lib/ticketImage.js): PNG con el logo, el evento, la función, el titular y el QR,
+// para quien no recibió el correo. En el celular abre la hoja de compartir ("Guardar imagen" → Fotos); en el
+// computador la descarga; en el navegador de Instagram o Facebook (que no descargan) muestra la imagen para guardarla
+// con una pulsación larga. Se genera apenas la tarjeta aparece en pantalla: Safari solo deja compartir justo después
+// del toque, sin esperar a generarla.
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import TicketQR from "./TicketQR.vue";
@@ -61,6 +66,109 @@ const position = computed(() => props.index || 1);
 const count = computed(() => props.total || 1);
 const cancelled = computed(() => props.ticket?.status === 'cancelled');
 const used = computed(() => props.ticket?.status === 'validated');
+
+// ── Guardar como imagen ─────────────────────────────────────────────────────
+const rootEl = ref(null);
+const imageBusy = ref(false);
+// Vista de la imagen cuando el navegador no la puede guardar solo: { url, blob, fileName }
+const preview = ref(null);
+const previewCloseBtn = ref(null);
+let imageLib = null;
+let imageJob = null;
+let visibilityObserver = null;
+
+const loadImageLib = () => (imageLib ||= import('../lib/ticketImage.js'));
+
+function prepareImage() {
+  if (!props.ticket?.qr_code) return Promise.reject(new Error('La entrada no tiene código QR'));
+  if (!imageJob) {
+    imageJob = loadImageLib()
+      .then((lib) => lib.renderTicketImage({
+        qrCode: props.ticket.qr_code,
+        eventName: props.event?.name,
+        when: whenLabel.value,
+        where: whereLabel.value,
+        ticketName: props.ticket.ticket_name || props.ticket.name || 'Entrada',
+        holder: holder.value,
+        position: position.value,
+        total: count.value,
+      }))
+      .catch((err) => {
+        imageJob = null; // el próximo toque lo reintenta
+        throw err;
+      });
+  }
+  return imageJob;
+}
+
+onMounted(() => {
+  if (!props.ticket?.qr_code || typeof IntersectionObserver !== 'function' || !rootEl.value) return;
+  visibilityObserver = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    visibilityObserver?.disconnect();
+    visibilityObserver = null;
+    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 300));
+    idle(() => prepareImage().catch(() => { /* se reintenta al tocar el botón */ }));
+  }, { rootMargin: '200px' });
+  visibilityObserver.observe(rootEl.value);
+});
+
+function closePreview() {
+  if (preview.value?.url) URL.revokeObjectURL(preview.value.url);
+  preview.value = null;
+  window.removeEventListener('keydown', onPreviewKey);
+}
+
+function onPreviewKey(e) {
+  if (e.key === 'Escape') closePreview();
+}
+
+async function openPreview(blob, fileName) {
+  closePreview();
+  const lib = await loadImageLib();
+  // En el navegador de una app no hay descarga ni hoja de compartir: solo pulsación larga o captura
+  preview.value = { url: URL.createObjectURL(blob), blob, fileName, inApp: lib.isInAppBrowser(navigator.userAgent) };
+  window.addEventListener('keydown', onPreviewKey);
+  await nextTick();
+  previewCloseBtn.value?.focus();
+}
+
+onBeforeUnmount(() => {
+  visibilityObserver?.disconnect();
+  closePreview();
+});
+
+async function saveImage() {
+  if (imageBusy.value) return;
+  imageBusy.value = true;
+  try {
+    const blob = await prepareImage();
+    const lib = await loadImageLib();
+    const fileName = lib.ticketImageFileName({ eventName: props.event?.name, position: position.value, total: count.value });
+    const result = await lib.saveTicketImage(blob, fileName);
+    if (result === 'downloaded') showSuccess('Imagen descargada: tenla a mano para mostrarla en la puerta');
+    else if (result === 'fallback') await openPreview(blob, fileName);
+  } catch (err) {
+    console.error('Error al generar la imagen de la entrada:', err?.message || err);
+    showError('No pudimos generar la imagen. Toma una captura de pantalla de tu entrada.', 5000);
+  } finally {
+    imageBusy.value = false;
+  }
+}
+
+// Desde la vista de la imagen (un toque nuevo, con la imagen ya lista): compartir o descargar
+async function saveFromPreview() {
+  const current = preview.value;
+  if (!current) return;
+  try {
+    const lib = await loadImageLib();
+    const result = await lib.saveTicketImage(current.blob, current.fileName, { fallback: false });
+    if (result === 'downloaded') showSuccess('Imagen descargada');
+    if (result === 'shared' || result === 'downloaded') closePreview();
+  } catch (err) {
+    console.error('Error al guardar la imagen de la entrada:', err?.message || err);
+  }
+}
 
 // Función para detectar si el navegador soporta descarga de archivos
 const supportsDownload = () => {
@@ -317,7 +425,7 @@ const downloadAsPDF = async () => {
 </script>
 
 <template>
-  <article class="rounded-2xl bg-white border border-gray-200 shadow-sm overflow-hidden" :class="cancelled ? 'opacity-70' : ''">
+  <article ref="rootEl" class="rounded-2xl bg-white border border-gray-200 shadow-sm overflow-hidden" :class="cancelled ? 'opacity-70' : ''">
     <div ref="captureEl" class="bg-white px-5 pt-5 pb-4 text-center">
       <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{{ ticket.ticket_name || ticket.name || 'Entrada' }}</p>
       <p class="mt-1 font-bold font-[Unbounded] text-gray-900 leading-snug">{{ event?.name }}</p>
@@ -332,6 +440,30 @@ const downloadAsPDF = async () => {
 
       <p v-if="used" class="mt-1 inline-block rounded-full bg-lime-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">Ya ingresaste con esta entrada</p>
       <p v-else-if="ticket.qr_code" class="mt-1 text-xs text-gray-500 font-[Prompt]">Muestra este código en la puerta</p>
+    </div>
+
+    <!-- Fuera de captureEl: no sale en el PDF -->
+    <div v-if="ticket.qr_code" class="bg-white px-5 pb-4 text-center">
+      <button
+        type="button"
+        class="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-black transition disabled:opacity-60"
+        :disabled="imageBusy"
+        :aria-busy="imageBusy ? 'true' : 'false'"
+        data-testid="ticket-save-image"
+        @click="saveImage"
+      >
+        <svg v-if="imageBusy" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+        </svg>
+        <svg v-else class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+          <circle cx="9" cy="9" r="2"></circle>
+          <path stroke-linecap="round" stroke-linejoin="round" d="m21 15-4.5-4.5L6 21"></path>
+        </svg>
+        {{ imageBusy ? 'Preparando imagen…' : 'Guardar entrada como imagen' }}
+      </button>
+      <p class="mt-1.5 text-[11px] leading-snug text-gray-500">Por si el correo no te llega: queda en tu galería para mostrarla en la puerta.</p>
     </div>
 
     <div class="flex items-center justify-between gap-3 border-t border-dashed border-gray-200 px-5 py-3 font-[Prompt]">
@@ -371,5 +503,46 @@ const downloadAsPDF = async () => {
       </button>
       </div>
     </div>
+
+    <!-- Vista de la imagen: el navegador no la pudo guardar solo (el de Instagram/Facebook o Safari sin el gesto) -->
+    <Teleport to="body">
+      <div
+        v-if="preview"
+        class="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 font-[Prompt]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tu entrada como imagen"
+        data-testid="ticket-image-preview"
+        @click.self="closePreview"
+      >
+        <div class="w-full max-w-sm rounded-2xl bg-white p-4 text-center shadow-xl">
+          <img :src="preview.url" alt="Tu entrada con su código QR" class="mx-auto max-h-[62vh] w-auto rounded-xl" />
+          <p class="mt-3 text-sm leading-snug text-gray-700">
+            Mantén presionada la imagen y elige <strong>Guardar imagen</strong> o <strong>Añadir a Fotos</strong>.
+          </p>
+          <p class="mt-1 text-xs leading-snug text-gray-500">
+            {{ preview.inApp ? 'Si no aparece la opción, toma una captura de pantalla o abre esta página en tu navegador (menú ⋯ → Abrir en el navegador).' : 'Si no aparece la opción, toma una captura de pantalla.' }}
+          </p>
+          <div class="mt-4 flex gap-2">
+            <button
+              v-if="!preview.inApp"
+              type="button"
+              class="flex-1 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-black transition"
+              @click="saveFromPreview"
+            >
+              Guardar imagen
+            </button>
+            <button
+              ref="previewCloseBtn"
+              type="button"
+              class="flex-1 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-800 hover:border-gray-900 transition"
+              @click="closePreview"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </article>
 </template>

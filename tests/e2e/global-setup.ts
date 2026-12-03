@@ -12,6 +12,8 @@ const WARMUP_PATHS = [
   "/outreach/baja?t=warmup",
   // Página del evento con datos fijos (tests/e2e/fixtures), con el checkout abierto
   "/__e2e/eventos/poster-una-entrada?checkout=1",
+  // Tarjeta de la entrada (TicketInfo.vue: html2canvas, jspdf y qrcode) con "Guardar entrada como imagen"
+  "/__e2e/entrada/basico",
 ];
 
 export default async function globalSetup(config: FullConfig) {
