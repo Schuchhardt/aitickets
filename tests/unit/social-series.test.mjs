@@ -198,6 +198,23 @@ describe('motor de cadencia', () => {
     expect(stageOf(0)).toBe('today')
   })
 
+  it('varias funciones: salta las agotadas mientras quede otra con entradas', () => {
+    const dates = [{ id: 1, date: '2026-11-08', start_time: '12:00:00' }, { id: 2, date: '2026-11-09', start_time: '19:00:00' }, { id: 3, date: '2026-11-10', start_time: '19:00:00' }]
+    const now = new Date(local('2026-11-07', '10:00'))
+    expect(nextFunctionStart(dates, null, now, [1]).toISOString()).toBe(local('2026-11-09', '19:00'))
+    expect(nextFunctionStart(dates, null, now, [1, 2]).toISOString()).toBe(local('2026-11-10', '19:00'))
+    // Todas agotadas: la más próxima (el evento agotado lo maneja la serie aparte)
+    expect(nextFunctionStart(dates, null, now, [1, 2, 3]).toISOString()).toBe(local('2026-11-08', '12:00'))
+  })
+
+  it('funciones agotadas: con entradas propias sin cupo; una entrada general con cupo no deja ninguna agotada', () => {
+    const fn = (id, quantity, sold, extra = {}) => ({ is_system: false, event_date_id: id, quantity, sold, ...extra })
+    expect(S.soldOutFunctionIds([fn(1, 30, 30), fn(2, 40, 12), fn(3, null, 5), { is_system: true, event_date_id: null, quantity: null, sold: 3 }])).toEqual([1])
+    // Dos tipos en la misma función: agotada solo si se acaban ambos
+    expect(S.soldOutFunctionIds([fn(1, 30, 30), fn(1, 10, 4)])).toEqual([])
+    expect(S.soldOutFunctionIds([fn(1, 30, 30), fn(null, 100, 20)])).toEqual([])
+  })
+
   it('varias funciones: cuenta hacia la próxima que no ha empezado', () => {
     const dates = [{ date: '2026-11-08', start_time: '12:00' }, { date: '2026-11-15', start_time: '20:00' }]
     expect(nextFunctionStart(dates, null, new Date(local('2026-11-08', '13:00'))).toISOString()).toBe(local('2026-11-15', '20:00'))
@@ -222,6 +239,16 @@ describe('textos de las piezas', () => {
     expect(pieceText({ ...base, kind: 'story', variant: 'countdown', daysToEvent: 0 })).toMatchObject({ bigLines: ['Hoy'], cta: 'Entradas en puerta o por DM: responde ENTRADAS' })
     expect(pieceText({ ...base, kind: 'feed_post', variant: 'countdown', daysToEvent: 4 }).cta).toBe('Comenta ENTRADAS y te mandamos el link')
     expect(pieceText({ ...base, kind: 'story', variant: 'sold_out', daysToEvent: 2 })).toMatchObject({ bigLines: ['Agotado'], cta: null })
+  })
+  it('agotado de una función con otras por delante: empuja las que quedan y lleva el llamado', () => {
+    expect(pieceText({ ...base, kind: 'story', variant: 'sold_out', daysToEvent: 1, nextFunctions: ['lunes 9 · 19:00 h', 'martes 10 · 19:00 h'] })).toEqual({
+      kicker: 'Concierto de Primavera',
+      bigLines: ['Agotado'],
+      message: ['Se agotó la función del domingo 8 de noviembre · 12:00 h', 'Quedan entradas: lunes 9 · 19:00 h y martes 10 · 19:00 h'],
+      scarcity: null,
+      cta: 'Responde ENTRADAS y te mandamos el link',
+    })
+    expect(pieceText({ ...base, kind: 'story', variant: 'sold_out', daysToEvent: 1, nextFunctions: ['a', 'b', 'c', 'd', 'e'] }).message[1]).toBe('Quedan entradas: a, b, c y 2 más')
   })
 })
 
@@ -506,6 +533,64 @@ describe('cortes automáticos', () => {
     expect(slots().filter((s) => s.status === 'planned').map((s) => [s.kind, s.publish_at])).toEqual([['story', local('2026-11-10', '09:00')]])
     expect(patchOf('auto-post-1').body.dmMessage).toBe('¡Hola! Aquí están tus entradas para Concierto de Primavera, el martes 10 de noviembre a las 19:00. Toca «Comprar entradas» aquí abajo 👇')
     expect((await call('get_social_series', { event_id: 2296 })).later_functions).toBeNull()
+  })
+
+  it('se agota una función: la serie pasa a la siguiente con entradas, publica su "agotado" y el DM nombra la que viene', async () => {
+    const ev = db.tables.events[0]
+    ev.event_dates = [
+      { id: 101, date: '2026-11-08', start_time: '12:00:00' },
+      { id: 102, date: '2026-11-09', start_time: '19:00:00' },
+      { id: 103, date: '2026-11-10', start_time: '19:00:00' },
+    ]
+    db.tables.event_tickets = [
+      { id: 50, event_id: 2296, event_date_id: 101, ticket_name: 'Domingo', price: 5000, total_quantity: 30, is_gift: false, status: 'available' },
+      { id: 51, event_id: 2296, event_date_id: 102, ticket_name: 'Lunes', price: 5000, total_quantity: 40, is_gift: false, status: 'available' },
+      { id: 52, event_id: 2296, event_date_id: 103, ticket_name: 'Martes', price: 5000, total_quantity: 40, is_gift: false, status: 'available' },
+      { id: 53, event_id: 2296, event_date_id: null, ticket_name: 'Cortesía', price: 0, total_quantity: null, is_gift: true, status: 'available' },
+    ]
+    let sold = { 50: 10, 51: 5, 52: 2, 53: 3 }
+    const rpc = db.rpc.bind(db)
+    db.rpc = async (name, args) =>
+      name === 'aitickets_ticket_availability' ? { data: Object.entries(sold).map(([id, n]) => ({ ticket_id: Number(id), sold: n, pending: 0 })), error: null } : rpc(name, args)
+
+    await activate()
+    expect(series().anchor_starts_at).toBe(local('2026-11-08', '12:00'))
+    const post = slots().find((s) => s.kind === 'feed_post')
+    Object.assign(post, { status: 'published', zernio_automation_id: 'auto-post-7' })
+
+    // El día antes se agota la función del domingo
+    setNow(local('2026-11-07', '10:00'))
+    sold = { ...sold, 50: 30 }
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('replanned:función agotada')
+    expect(series().anchor_starts_at).toBe(local('2026-11-09', '19:00'))
+    expect(series().notice).toBe('Se agotó la función del domingo 8 de noviembre a las 12:00: seguimos con la del lunes 9 de noviembre a las 19:00.')
+
+    // Historia "agotado" de esa función cuanto antes, con su fecha, y la cuenta regresiva hacia el lunes
+    const planned = slots().filter((s) => s.status === 'planned')
+    const soldOutStory = planned.find((s) => s.variant === 'sold_out')
+    expect(soldOutStory).toMatchObject({ kind: 'story', platform: 'instagram', anchor_starts_at: local('2026-11-08', '12:00'), publish_at: local('2026-11-07', '10:30') })
+    expect(planned.filter((s) => s.variant === 'countdown').every((s) => s.anchor_starts_at === local('2026-11-09', '19:00'))).toBe(true)
+    expect(planned.filter((s) => s.variant === 'countdown').at(-1).publish_at).toBe(local('2026-11-09', '09:00'))
+
+    const event = await S.loadSeriesEvent(db, 2296)
+    const piece = await S.pieceDataFor(db, series(), event, soldOutStory, DEFAULT_CADENCE, new Date(soldOutStory.anchor_starts_at))
+    expect(piece).toMatchObject({ variant: 'sold_out', dateLabel: 'domingo 8 de noviembre', startTime: '12:00', nextFunctions: ['lunes 9 · 19:00 h', 'martes 10 · 19:00 h'] })
+    expect(pieceText(piece).message).toEqual(['Se agotó la función del domingo 8 de noviembre · 12:00 h', 'Quedan entradas: lunes 9 · 19:00 h y martes 10 · 19:00 h'])
+
+    // El DM de los posts ya publicados nombra la función que viene
+    const patch = zernioCalls.filter((c) => c.method === 'PATCH' && c.path === '/comment-automations/auto-post-7').at(-1)
+    expect(patch.body.dmMessage).toBe('¡Hola! Aquí están tus entradas para Concierto de Primavera: la próxima función es el lunes 9 de noviembre a las 19:00. Toca «Comprar entradas» aquí abajo para elegir tu función 👇')
+
+    const view = await call('get_social_series', { event_id: 2296 })
+    expect(view.tickets.sold_out_functions_local).toEqual(['2026-11-08T12:00'])
+
+    // Una devolución vuelve a abrir el domingo: la serie vuelve a él y la historia "agotado" pendiente no sale
+    setNow(local('2026-11-07', '10:10'))
+    sold = { ...sold, 50: 29 }
+    expect(await S.reconcileSeries(db, series(), SITE, new Date())).toBe('replanned:cambio de función')
+    expect(series().anchor_starts_at).toBe(local('2026-11-08', '12:00'))
+    expect(series().notice).toMatch(/^Ahora la próxima función con entradas es la del domingo 8 de noviembre a las 12:00/)
+    expect(slots().find((s) => s.id === soldOutStory.id).status).toBe('skipped')
   })
 
   it('volvieron entradas después de agotarse: el DM de los posts deja de responder "agotado" y recupera el botón', async () => {

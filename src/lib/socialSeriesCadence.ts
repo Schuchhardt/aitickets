@@ -230,23 +230,33 @@ export function expandNetworkSlots(
     return out.sort((a, b) => a.publish_at.localeCompare(b.publish_at) || SERIES_PLATFORMS.indexOf(a.platform) - SERIES_PLATFORMS.indexOf(b.platform));
 }
 
-export type FunctionDate = { date: string; start_time: string | null };
+export type FunctionDate = { id?: number | string | null; date: string; start_time: string | null };
+
+/** Funciones (event_dates) con su inicio en hora de Chile, de la primera a la última. */
+export function functionList(dates: FunctionDate[]): { id: number | null; start: Date }[] {
+    return (dates || [])
+        .map((d) => ({
+            id: d.id == null ? null : Number(d.id),
+            start: santiagoToDate(String(d.date).slice(0, 10), d.start_time ? String(d.start_time).slice(0, 5) : "00:00"),
+        }))
+        .filter((f): f is { id: number | null; start: Date } => !!f.start && !Number.isNaN(f.start.getTime()))
+        .sort((a, b) => a.start.getTime() - b.start.getTime());
+}
 
 /** Inicio de cada función (event_dates, hora de Chile), de la primera a la última. */
 export function functionStarts(dates: FunctionDate[]): Date[] {
-    return (dates || [])
-        .map((d) => santiagoToDate(String(d.date).slice(0, 10), d.start_time ? String(d.start_time).slice(0, 5) : "00:00"))
-        .filter((d): d is Date => !!d && !Number.isNaN(d.getTime()))
-        .sort((a, b) => a.getTime() - b.getTime());
+    return functionList(dates).map((f) => f.start);
 }
 
 /**
  * Inicio de la próxima función (la que aún no empieza), o null si ya pasaron todas. Con funciones en event_dates se
- * usa la más próxima; si no hay, events.start_date.
+ * usa la más próxima; si no hay, events.start_date. `skipIds`: funciones agotadas, que se saltan mientras quede una
+ * posterior con entradas (si todas las que vienen están agotadas, la más próxima).
  */
-export function nextFunctionStart(dates: FunctionDate[], eventStart: string | null, now = new Date()): Date | null {
-    const starts = functionStarts(dates).filter((d) => d.getTime() > now.getTime());
-    if (starts.length) return starts[0];
+export function nextFunctionStart(dates: FunctionDate[], eventStart: string | null, now = new Date(), skipIds: Iterable<number> = []): Date | null {
+    const upcoming = functionList(dates).filter((f) => f.start.getTime() > now.getTime());
+    const skip = new Set([...skipIds].map(Number));
+    if (upcoming.length) return (upcoming.find((f) => f.id == null || !skip.has(f.id)) || upcoming[0]).start;
     if (!dates?.length && eventStart) {
         const s = new Date(eventStart);
         return s.getTime() > now.getTime() ? s : null;

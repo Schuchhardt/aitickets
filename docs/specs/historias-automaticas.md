@@ -67,6 +67,15 @@ También desde el MCP: `prepare_social_series` deja el borrador (soporte o un ag
   el botón lleva a elegir cualquiera. Al replanificar (siguiente función, cambio de fecha o volvieron entradas) se
   actualiza también el DM de las automatizaciones ya creadas (posts, reels e historias publicadas), no solo el de la
   cuenta. `get_social_series` muestra las funciones que vienen en `later_functions` (sus piezas aún no están en `slots`).
+- Función agotada: una función con entradas propias (`event_tickets.event_date_id`) y ninguna con cupo se salta mientras
+  quede una posterior con entradas (las entradas para cualquier función con cupo evitan que alguna cuente como
+  agotada). Si la serie contaba hacia ella, se replanifica hacia la siguiente con entradas (aviso "Se agotó la función
+  del …: seguimos con la del …"), el DM pasa a nombrar esa y sale cuanto antes una historia "Agotado" de la función que
+  empuja las que quedan ("Quedan entradas: sábado 5 · 19:00 h y domingo 6 · 19:00 h", con el llamado y el link por
+  respuesta). Esa historia va siempre: `sold_out_story_enabled` es solo el agradecimiento al agotar todo el evento. Usa
+  la variante `sold_out` con el anchor de la función agotada (sin migración). Si la función vuelve a tener entradas, la
+  serie vuelve a ella y la historia pendiente se omite. `get_social_series` lista las agotadas en
+  `tickets.sold_out_functions_local`.
 - **Bandas y horas son configuración global** (`aitickets_platform_settings 'social_series_cadence'`, admin:
   `update_social_series_config`). Cada serie guarda la copia con que se aprobó.
 
