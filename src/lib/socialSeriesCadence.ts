@@ -232,15 +232,20 @@ export function expandNetworkSlots(
 
 export type FunctionDate = { date: string; start_time: string | null };
 
+/** Inicio de cada función (event_dates, hora de Chile), de la primera a la última. */
+export function functionStarts(dates: FunctionDate[]): Date[] {
+    return (dates || [])
+        .map((d) => santiagoToDate(String(d.date).slice(0, 10), d.start_time ? String(d.start_time).slice(0, 5) : "00:00"))
+        .filter((d): d is Date => !!d && !Number.isNaN(d.getTime()))
+        .sort((a, b) => a.getTime() - b.getTime());
+}
+
 /**
  * Inicio de la próxima función (la que aún no empieza), o null si ya pasaron todas. Con funciones en event_dates se
  * usa la más próxima; si no hay, events.start_date.
  */
 export function nextFunctionStart(dates: FunctionDate[], eventStart: string | null, now = new Date()): Date | null {
-    const starts = (dates || [])
-        .map((d) => santiagoToDate(String(d.date).slice(0, 10), d.start_time ? String(d.start_time).slice(0, 5) : "00:00"))
-        .filter((d): d is Date => !!d && d.getTime() > now.getTime())
-        .sort((a, b) => a.getTime() - b.getTime());
+    const starts = functionStarts(dates).filter((d) => d.getTime() > now.getTime());
     if (starts.length) return starts[0];
     if (!dates?.length && eventStart) {
         const s = new Date(eventStart);

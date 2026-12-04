@@ -63,7 +63,10 @@ También desde el MCP: `prepare_social_series` deja el borrador (soporte o un ag
   si no, 19:30.
 - A menos de 24 h del evento: solo D-0. Si la hora de D-0 ya pasó y falta más de una hora para el inicio, sale cuanto antes.
 - Varias funciones: la cuenta regresiva apunta a la próxima función; al pasar, se replanifica hacia la siguiente; la serie
-  termina después de la última.
+  termina después de la última. Mientras quedan funciones después de la actual, el DM dice "la próxima función es el …" y
+  el botón lleva a elegir cualquiera. Al replanificar (siguiente función, cambio de fecha o volvieron entradas) se
+  actualiza también el DM de las automatizaciones ya creadas (posts, reels e historias publicadas), no solo el de la
+  cuenta. `get_social_series` muestra las funciones que vienen en `later_functions` (sus piezas aún no están en `slots`).
 - **Bandas y horas son configuración global** (`aitickets_platform_settings 'social_series_cadence'`, admin:
   `update_social_series_config`). Cada serie guarda la copia con que se aprobó.
 
