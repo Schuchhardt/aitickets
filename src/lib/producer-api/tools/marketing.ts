@@ -8,6 +8,7 @@ import {
     storeImage, sniffImageType, MAX_IMAGE_BYTES, MAX_REFERENCE_IMAGES, REFERENCE_IMAGE_TYPES, type ReferenceImage,
 } from "../../marketing";
 import { rateLimit } from "../../../../netlify/lib/rate-limit.mjs";
+import { zernioRequest, ZernioError } from "../../../../netlify/lib/zernio-ads.mjs";
 import { fetchPublic, isPublicIp, SafeFetchError } from "../../safe-fetch";
 import { EVENT_VIDEO_MAX_BYTES } from "../../eventVideo";
 import { clearEventVideo, EventVideoUnavailableError, loadEventVideoState, saveEventVideo } from "../../eventVideoStore";
@@ -609,24 +610,56 @@ export async function checkPublishable(ctx: ToolContext, post: any) {
     return { accounts, platforms, event };
 }
 
+/** Margen antes de la hora programada en que ya no se cancela: Zernio puede estar publicándola. */
+const CANCEL_SCHEDULED_MARGIN_MS = 2 * 60_000;
+
 const deleteSocialPost: ToolDef = {
     name: "delete_social_post",
     title: "Eliminar publicación",
-    description: "Elimina una publicación en borrador (o fallida) que no salió. Las publicadas o programadas no se eliminan desde aquí.",
+    description:
+        "Elimina una publicación que todavía no salió: borrador, fallida o programada. Si la programada ya estaba en la cola de Zernio, " +
+        "primero la cancela ahí (si eso falla, no se borra nada). Las publicadas, y las programadas cuya hora ya pasó (pueden haber salido), " +
+        "no se eliminan desde aquí.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: { type: "object", required: ["post_id"], additionalProperties: false, properties: { post_id: { type: "integer", minimum: 1 } } },
-    audit: (args) => ({ summary: "Eliminó una publicación en borrador", target: `social_post:${args.post_id}` }),
+    audit: (args, result) => ({
+        summary: (result as any)?.cancelled_in_zernio ? "Canceló una publicación programada" : "Eliminó una publicación que no había salido",
+        target: `social_post:${args.post_id}`,
+    }),
     async handler(args, ctx) {
-        const { data: post } = await ctx.supabase.from("social_posts").select("id, event_id, status").eq("id", args.post_id).eq("organization_id", ctx.actor.orgId).maybeSingle();
+        const { data: post } = await ctx.supabase
+            .from("social_posts")
+            .select("id, event_id, status, scheduled_for, zernio_post_id")
+            .eq("id", args.post_id)
+            .eq("organization_id", ctx.actor.orgId)
+            .maybeSingle();
         if (!post) throw new ToolError("not_found", "Publicación no encontrada en tu organización (ver list_social_posts).");
         await loadOwnedEvent(ctx, Number(post.event_id), "id");
-        if (!["draft", "failed"].includes(post.status)) {
-            throw new ToolError("conflict", `La publicación está ${post.status === "published" ? "publicada" : "programada"}: solo se eliminan borradores o fallidas.`);
+        if (!["draft", "failed", "scheduled"].includes(post.status)) {
+            throw new ToolError("conflict", "La publicación ya salió: no se elimina desde aquí (bórrala en la red si hace falta).");
         }
-        const { error } = await ctx.supabase.from("social_posts").delete().eq("id", post.id).eq("organization_id", ctx.actor.orgId).in("status", ["draft", "failed"]);
+        let cancelledInZernio = false;
+        if (post.status === "scheduled") {
+            const at = post.scheduled_for ? Date.parse(post.scheduled_for) : NaN;
+            if (post.zernio_post_id && (!Number.isFinite(at) || at <= Date.now() + CANCEL_SCHEDULED_MARGIN_MS)) {
+                throw new ToolError("conflict", "Su hora programada ya llegó: puede haber salido. Revísala en la red antes de borrarla.");
+            }
+            // Programada con fecha pero nunca enviada (publish_social_post no se llamó): no hay nada que cancelar en Zernio
+            if (post.zernio_post_id) {
+                try {
+                    await zernioRequest(`/posts/${encodeURIComponent(post.zernio_post_id)}`, { method: "DELETE" });
+                    cancelledInZernio = true;
+                } catch (err: any) {
+                    if (!(err instanceof ZernioError) || err.status !== 404) {
+                        throw new ToolError("upstream", `No se pudo cancelar en Zernio (${err?.message || "error"}): la publicación sigue programada.`);
+                    }
+                }
+            }
+        }
+        const { error } = await ctx.supabase.from("social_posts").delete().eq("id", post.id).eq("organization_id", ctx.actor.orgId).in("status", ["draft", "failed", "scheduled"]);
         if (error) throw error;
-        return { post_id: Number(post.id), event_id: Number(post.event_id), result: "deleted" };
+        return { post_id: Number(post.id), event_id: Number(post.event_id), result: "deleted", ...(post.status === "scheduled" ? { cancelled_in_zernio: cancelledInZernio } : {}) };
     },
 };
 
