@@ -44,7 +44,7 @@ import { IMAGE_BUCKET } from "./imageStorage";
 import { isCourtesyOrder, isTransferOrder } from "./orderKinds";
 import { siteUrl as orgSiteUrl } from "./sites";
 import {
-    choosePublishTime, DEFAULT_CADENCE, DEFAULT_KEYWORD, EXTRA_NETWORKS, expandNetworkSlots, functionStarts, normalizeCadence, nextFunctionStart, planSlots, reelSlot,
+    choosePublishTime, daysBetweenLocal, DEFAULT_CADENCE, DEFAULT_KEYWORD, EXTRA_NETWORKS, expandNetworkSlots, functionList, functionStarts, normalizeCadence, nextFunctionStart, planSlots, reelSlot,
     type CadenceConfig, type ExtraNetwork, type PlannedSlot, type SeriesPlatform,
 } from "./socialSeriesCadence";
 import { longDateLabel, renderPiece, type BaseImageOptions, type PieceData } from "./socialSeriesRender";
@@ -113,7 +113,7 @@ export class SeriesError extends Error {
 
 export const SERIES_EVENT_SELECT =
     "id, name, title, slug, status, organization_id, description, start_date, end_date, image_url, cover_video, gallery_video, cover_settings, cancelled_at, archived_at, location, secret_location, " +
-    "event_dates(date, start_time, end_time), event_locations(venues(name, city))";
+    "event_dates(id, date, start_time, end_time), event_locations(venues(name, city))";
 
 export async function loadSeriesEvent(supabase: any, eventId: number): Promise<any | null> {
     let { data, error } = await supabase.from("events").select(SERIES_EVENT_SELECT).eq("id", eventId).maybeSingle();
@@ -472,14 +472,32 @@ export async function publishTimeFor(supabase: any, event: { id: number; organiz
     return { ...choosePublishTime(hoursOf(pick), config), scope: pick === orgVisits ? ("organization" as const) : ("event" as const) };
 }
 
-/** Entradas: capacidad, emitidas, si se agotó y cuántas quedan (solo bajo el umbral de escasez). */
+/**
+ * Funciones agotadas (ids de event_dates): las que tienen entradas propias a la venta y a ninguna le queda cupo. Las
+ * reservas en el checkout no cuentan (vencen solas). Si hay entradas válidas para cualquier función con cupo, ninguna
+ * está agotada; una función sin entradas propias tampoco.
+ */
+export function soldOutFunctionIds(ticketTypes: { is_system?: boolean; event_date_id?: number | null; quantity?: number | null; sold?: number }[]): number[] {
+    const forSale = (ticketTypes || []).filter((t) => !t.is_system);
+    const open = (t: { quantity?: number | null; sold?: number }) => t.quantity == null || t.quantity - (t.sold || 0) > 0;
+    if (forSale.some((t) => t.event_date_id == null && open(t))) return [];
+    const byFunction = new Map<number, boolean>();
+    for (const t of forSale) {
+        if (t.event_date_id == null) continue;
+        const id = Number(t.event_date_id);
+        byFunction.set(id, (byFunction.get(id) || false) || open(t));
+    }
+    return [...byFunction].filter(([, hasTickets]) => !hasTickets).map(([id]) => id);
+}
+
+/** Entradas: capacidad, emitidas, si se agotó y cuántas quedan (solo bajo el umbral de escasez), y qué funciones se agotaron. */
 export async function ticketState(supabase: any, event: { id: number; status?: string | null }, config: CadenceConfig) {
     const cap = await eventCapacity(supabase, event);
     const capacity = cap.unlimited ? null : cap.capacity;
     const remaining = capacity != null ? Math.max(0, capacity - cap.issued) : null;
     const soldOut = capacity != null && capacity > 0 && remaining === 0;
     const scarce = capacity != null && remaining != null && remaining > 0 && (remaining / capacity) * 100 < config.scarcity_threshold_pct;
-    return { capacity, issued: cap.issued, remaining, soldOut, scarcityRemaining: scarce ? remaining : null };
+    return { capacity, issued: cap.issued, remaining, soldOut, scarcityRemaining: scarce ? remaining : null, soldOutFunctions: soldOutFunctionIds(cap.ticketTypes) };
 }
 
 /** Fecha, hora y lugar de la función hacia la que cuenta la serie. */
@@ -491,7 +509,26 @@ export function eventLabels(event: any, anchor: Date) {
     return { name: String(event.title || event.name || "Evento"), dateLabel: longDateLabel(localDay(anchor)), startTime: hhmm, venue: venue || null };
 }
 
-export const anchorFor = (event: any, now = new Date()) => nextFunctionStart(event.event_dates || [], event.start_date || null, now);
+/** Función hacia la que cuenta la serie: la próxima, saltando las agotadas (soldOutFunctions) si después queda otra con entradas. */
+export const anchorFor = (event: any, now = new Date(), soldOutFunctions: number[] = []) => nextFunctionStart(event.event_dates || [], event.start_date || null, now, soldOutFunctions);
+
+/** La función (event_dates) que empieza en ese instante (±1 min), o null. */
+const functionAt = (event: any, at: number) => functionList(event.event_dates || []).find((f) => Math.abs(f.start.getTime() - at) <= 60_000) || null;
+
+/** "sábado 5 · 19:00 h": fecha corta de una función para las piezas. */
+export function shortFunctionLabel(start: Date): string {
+    const day = longDateLabel(localDay(start)).replace(/ de [^ ]+$/, "");
+    const hhmm = new Intl.DateTimeFormat("es-CL", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(start);
+    return `${day} · ${hhmm} h`;
+}
+
+/** Funciones después de `after` que todavía tienen entradas (para la pieza "agotado" de una función). */
+export function laterOpenFunctions(event: any, after: Date, soldOutFunctions: number[]): Date[] {
+    const skip = new Set(soldOutFunctions.map(Number));
+    return functionList(event.event_dates || [])
+        .filter((f) => f.start.getTime() > after.getTime() + 60_000 && (f.id == null || !skip.has(f.id)))
+        .map((f) => f.start);
+}
 
 /** Foto base: la elegida para la serie, la portada o el fotograma del video de portada. */
 export const baseImageUrlFor = (series: any, event: any): string | null =>
@@ -1289,6 +1326,20 @@ async function markSoldOut(supabase: any, series: any, event: any, origin: strin
     return current;
 }
 
+/**
+ * Historia "agotado" de una función cuando quedan otras: sale cuanto antes (como la del evento agotado) y empuja las
+ * funciones que vienen ("Se agotó la función del viernes… · Quedan entradas: sábado 5 · 19:00 h y domingo 6 · 19:00 h").
+ * Va siempre, no depende de sold_out_story_enabled (que es el agradecimiento al agotar todo el evento): es una pieza de
+ * venta de las funciones que quedan. Su anchor es la función agotada, para que la pieza diga cuál fue. No sale si
+ * esa función ya empezó.
+ */
+async function insertFunctionSoldOutStory(supabase: any, series: any, functionStart: Date, now: Date, config: CadenceConfig) {
+    const at = new Date(Math.ceil((now.getTime() + config.lead_minutes * 60_000 * 0.25) / 300_000) * 300_000);
+    if (at.getTime() >= functionStart.getTime()) return;
+    const slot: PlannedSlot = { kind: "story", variant: "countdown", days_to_event: Math.max(0, daysBetweenLocal(at, functionStart)), local_date: localDay(at), publish_at: at.toISOString() };
+    await insertSlots(supabase, series, [slot], functionStart, { variant: "sold_out" }).catch((err: any) => console.warn(`social series ${series.id}: historia de función agotada:`, err?.message || err));
+}
+
 /** Revisa una serie viva contra el estado actual del evento y de la cuenta. Devuelve qué hizo. */
 export async function reconcileSeries(supabase: any, series: any, origin: string, now = new Date()): Promise<string> {
     const event = await loadSeriesEvent(supabase, Number(series.event_id));
@@ -1333,9 +1384,12 @@ export async function reconcileSeries(supabase: any, series: any, origin: string
         return "sold_out";
     }
 
+    // Hacia qué función cuenta la serie: la próxima, saltando las agotadas mientras quede otra con entradas
+    const target = anchor ? anchorFor(event, now, tickets.soldOutFunctions) || anchor : anchor;
+
     let current = series;
     // Facebook / TikTok: desconectada → se omiten sus pendientes (Instagram sigue); reconectada → sus piezas desde hoy
-    const net = await syncNetworks(supabase, current, event, anchor, now, Boolean(series.sold_out_at));
+    const net = await syncNetworks(supabase, current, event, target, now, Boolean(series.sold_out_at));
     current = net.series;
     let replanReason: string | null = null;
     if (!tickets.soldOut && series.sold_out_at) {
@@ -1344,23 +1398,37 @@ export async function reconcileSeries(supabase: any, series: any, origin: string
         replanReason = "volvieron entradas";
     }
     const storedAnchor = series.anchor_starts_at ? Date.parse(series.anchor_starts_at) : null;
-    if (anchor && (storedAnchor == null || Math.abs(anchor.getTime() - storedAnchor) > 60_000)) {
+    // La función hacia la que contaba la serie se agotó (y sigue por delante): se pasa a la siguiente con entradas
+    let soldOutFunction: Date | null = null;
+    if (target && (storedAnchor == null || Math.abs(target.getTime() - storedAnchor) > 60_000)) {
         const moved = storedAnchor != null && storedAnchor > now.getTime();
-        const labels = eventLabels(event, anchor);
-        const notice = moved ? `Cambió la fecha del evento: recalculamos las publicaciones hacia el ${labels.dateLabel} a las ${labels.startTime}. Las ya publicadas no se tocan.` : null;
+        const storedFn = moved ? functionAt(event, storedAnchor!) : null;
+        const labels = eventLabels(event, target);
+        let notice: string | null = null;
+        if (storedFn && storedFn.id != null && tickets.soldOutFunctions.includes(storedFn.id) && target.getTime() > storedAnchor!) {
+            soldOutFunction = storedFn.start;
+            const prev = eventLabels(event, storedFn.start);
+            notice = `Se agotó la función del ${prev.dateLabel} a las ${prev.startTime}: seguimos con la del ${labels.dateLabel} a las ${labels.startTime}.`;
+        } else if (storedFn && target.getTime() < storedAnchor!) {
+            // La función de antes sigue en pie: una anterior volvió a tener entradas (o se agregó una antes)
+            notice = `Ahora la próxima función con entradas es la del ${labels.dateLabel} a las ${labels.startTime}: recalculamos las publicaciones hacia ella.`;
+        } else if (moved) {
+            notice = `Cambió la fecha del evento: recalculamos las publicaciones hacia el ${labels.dateLabel} a las ${labels.startTime}. Las ya publicadas no se tocan.`;
+        }
         const { data } = await supabase
             .from(SERIES_TABLE)
-            .update({ anchor_starts_at: anchor.toISOString(), ...(notice ? { notice } : {}), updated_at: nowIso() })
+            .update({ anchor_starts_at: target.toISOString(), ...(notice ? { notice } : {}), updated_at: nowIso() })
             .eq("id", series.id)
             .select("*")
             .single();
-        current = data || { ...current, anchor_starts_at: anchor.toISOString() };
-        replanReason = moved ? "cambio de fecha" : "siguiente función";
+        current = data || { ...current, anchor_starts_at: target.toISOString() };
+        replanReason = soldOutFunction ? "función agotada" : storedFn && target.getTime() < storedAnchor! ? "cambio de función" : moved ? "cambio de fecha" : "siguiente función";
     }
-    if (replanReason && anchor && !tickets.soldOut) {
+    if (replanReason && target && !tickets.soldOut) {
         await skipPendingSlots(supabase, series.id, `replanificada: ${replanReason}`, now);
-        const plan = planSlots({ anchorStart: anchor, now, publishTime: publishTimeOf(current), feedPosts: current.feed_posts_enabled, config });
-        await insertSlots(supabase, current, plan, anchor, { event });
+        const plan = planSlots({ anchorStart: target, now, publishTime: publishTimeOf(current), feedPosts: current.feed_posts_enabled, config });
+        await insertSlots(supabase, current, plan, target, { event });
+        if (soldOutFunction) await insertFunctionSoldOutStory(supabase, current, soldOutFunction, now, config);
         await syncStoryAutomation(supabase, current.zernio_account_id, origin).catch(() => {});
         await refreshSlotAutomations(supabase, current, event, origin).catch((err: any) => console.warn(`social series ${series.id}: DM de los posts:`, err?.message || err));
         return `replanned:${replanReason}`;
@@ -1486,7 +1554,9 @@ export function fallbackCaption(event: any, daysToEvent: number, anchor: Date | 
 export async function pieceDataFor(supabase: any, series: any, event: any, slot: { kind: string; variant: string; days_to_event: number }, config: CadenceConfig, anchor: Date | null): Promise<PieceData> {
     const a = anchor || anchorFor(event) || new Date(event.start_date || Date.now());
     const labels = eventLabels(event, a);
-    const tickets = slot.variant === "sold_out" ? null : await ticketState(supabase, event, config).catch(() => null);
+    const tickets = await ticketState(supabase, event, config).catch(() => null);
+    // "Agotado" de una función: las que vienen con entradas (sin ninguna, es el agradecimiento del evento agotado)
+    const nextFunctions = slot.variant === "sold_out" && tickets && !tickets.soldOut ? laterOpenFunctions(event, a, tickets.soldOutFunctions).map(shortFunctionLabel) : [];
     return {
         kind: slot.kind === "feed_post" ? "feed_post" : "story",
         variant: slot.variant === "sold_out" ? "sold_out" : "countdown",
@@ -1496,8 +1566,9 @@ export async function pieceDataFor(supabase: any, series: any, event: any, slot:
         startTime: labels.startTime,
         venue: labels.venue,
         keyword: String(series?.keyword || DEFAULT_KEYWORD),
-        remaining: tickets?.scarcityRemaining ?? null,
+        remaining: slot.variant === "sold_out" ? null : (tickets?.scarcityRemaining ?? null),
         styleIndex: slot.days_to_event,
+        ...(nextFunctions.length ? { nextFunctions } : {}),
     };
 }
 
@@ -1904,7 +1975,8 @@ async function slotForPost(supabase: any, post: any): Promise<any | null> {
  * link). Un error no tumba el webhook: la historia queda cubierta por la automatización por palabra clave de la cuenta.
  */
 async function attachStoryReplyAutomation(supabase: any, slot: any, platform: SeriesPlatform, storyMediaId: unknown, origin: string): Promise<string | null> {
-    if (platform !== "instagram" || slot.kind !== "story" || slot.variant === "sold_out" || slot.zernio_automation_id) return null;
+    // La historia "agotado" del evento no lleva link (la serie ya está agotada: se corta abajo); la de una función sí
+    if (platform !== "instagram" || slot.kind !== "story" || slot.zernio_automation_id) return null;
     if (!storyAnyReplyEnabled() || !zernioConfigured()) return null;
     const mediaId = typeof storyMediaId === "string" || typeof storyMediaId === "number" ? String(storyMediaId).trim() : "";
     if (!mediaId) return "historia sin id de Instagram: sin DM por cualquier respuesta";

@@ -10,7 +10,7 @@ import { eventDashboardUrl, eventIdSchema, eventPublicUrl, loadOwnedEvent, local
 import { serverEnv } from "../../../pages/api/_lib/server-utils";
 import { previewLink } from "../../socialSeriesPreview";
 import * as S from "../../socialSeries";
-import { EXTRA_NETWORKS, expandNetworkSlots, functionStarts, normalizeCadence, type SeriesPlatform } from "../../socialSeriesCadence";
+import { EXTRA_NETWORKS, expandNetworkSlots, functionList, functionStarts, normalizeCadence, type SeriesPlatform } from "../../socialSeriesCadence";
 import { pieceText } from "../../socialSeriesRender";
 import { ZernioError, friendlyAdsError } from "../../../../netlify/lib/zernio-ads.mjs";
 
@@ -226,7 +226,18 @@ export async function seriesView(ctx: ToolContext, eventId: number, { refreshSta
         preview_note: PREVIEW_NOTE,
         dms: dms ? { ...S.presentDmStats(dms, await S.dmVisits(supabase, Number(event.id)).catch(() => null)), note: S.DM_STATS_NOTE } : null,
         attributed_sales: await S.attributedSales(supabase, [Number(event.id)]),
-        tickets: tickets ? { capacity: tickets.capacity, issued: tickets.issued, remaining: tickets.remaining, sold_out: tickets.soldOut } : null,
+        tickets: tickets
+            ? {
+                  capacity: tickets.capacity,
+                  issued: tickets.issued,
+                  remaining: tickets.remaining,
+                  sold_out: tickets.soldOut,
+                  // Funciones agotadas: la serie las salta y cuenta hacia la siguiente con entradas
+                  sold_out_functions_local: functionList(event.event_dates || [])
+                      .filter((f) => f.id != null && tickets.soldOutFunctions.includes(f.id))
+                      .map((f) => localDateTime(f.start)),
+              }
+            : null,
         dm_preview: S.dmMessageFor(live || series || {}, event, anchor, storyLink, { button: true }),
         dm_link: storyLink,
         base_image: {
@@ -268,7 +279,9 @@ const getSocialSeries: ToolDef = {
         "video vertical de 3 a 60 s, así que no saldrá reel; reel_video_missing: hay un reel programado sin video que sirva; reel_fallback: sin video, se arma un reel con la portada y las fotos de la galería; reel_pending: la difusión activa no tenía reel y se agrega en minutos; network_traffic_facebook / network_traffic_tiktok: la difusión activa recibe visitas desde una red que no está conectada; conectarla sirve para las próximas difusiones, la activa no cambia). reel.source dice de dónde sale el reel (video, fallback o null). Cada aviso trae " +
         "cta.url (subir el video en el panel del evento, o conectar la red en Promocionar): díselo al productor. Con varias funciones, slots " +
         "llega solo hasta la función que cuenta la serie (series.anchor_local); later_functions lista las siguientes, que se planifican solas " +
-        "cuando empieza la anterior: que no tengan slots todavía no significa que no se vaya a publicar nada para ellas.",
+        "cuando empieza la anterior: que no tengan slots todavía no significa que no se vaya a publicar nada para ellas. Una función agotada " +
+        "(tickets.sold_out_functions_local) se salta: la serie pasa a la siguiente con entradas y publica una historia \"agotado\" de esa función " +
+        "que empuja las que quedan.",
     scope: "read",
     annotations: { readOnlyHint: true },
     inputSchema: { type: "object", required: ["event_id"], additionalProperties: false, properties: { event_id: eventIdSchema } },

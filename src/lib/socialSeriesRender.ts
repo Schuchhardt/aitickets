@@ -44,7 +44,20 @@ export type PieceData = {
     linkLabel?: string | null;
     /** Verbo del llamado; por defecto "Responde" en la historia y "Comenta" en el post. El reel (formato historia) usa "Comenta". */
     replyVerb?: "Responde" | "Comenta";
+    /**
+     * Pieza "agotado" de UNA función (variant sold_out con otras por delante): las funciones que vienen y aún tienen
+     * entradas ("sábado 5 · 19:00 h"). Vacío o ausente = se agotó todo el evento (la pieza de agradecimiento).
+     */
+    nextFunctions?: string[];
 };
+
+/** "a", "a y b", "a, b y c"; más de tres: las tres primeras y "y N más". */
+function joinLabels(items: string[]): string {
+    const shown = items.slice(0, 3);
+    const rest = items.length - shown.length;
+    if (rest > 0) return `${shown.join(", ")} y ${rest} más`;
+    return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} y ${shown.at(-1)}` : shown[0] || "";
+}
 
 export type PieceText = { kicker: string | null; bigLines: string[]; message: string[]; scarcity: string | null; cta: string | null };
 
@@ -90,6 +103,10 @@ export function pieceText(raw: PieceData): PieceText {
     const cta = d.linkLabel ? `Entradas en ${d.linkLabel}` : `${reply} ${d.keyword} y te mandamos el link`;
     const scarcity = d.remaining != null && d.remaining > 0 ? `Quedan ${d.remaining.toLocaleString("es-CL")} ${d.remaining === 1 ? "entrada" : "entradas"}` : null;
     if (d.variant === "sold_out") {
+        // Se agotó una función y quedan otras: la pieza empuja las que vienen
+        if (d.nextFunctions?.length) {
+            return { kicker: d.eventName, bigLines: ["Agotado"], message: [`Se agotó la función del ${when}`, `Quedan entradas: ${joinLabels(d.nextFunctions)}`], scarcity: null, cta };
+        }
         return { kicker: d.eventName, bigLines: ["Agotado"], message: ["Entradas agotadas.", "¡Gracias por llenar la sala!"], scarcity: null, cta: null };
     }
     switch (stageOf(d.daysToEvent)) {

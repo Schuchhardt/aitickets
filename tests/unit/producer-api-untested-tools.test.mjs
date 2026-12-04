@@ -7,8 +7,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFakeSupabase } from '../fixtures/fake-supabase.mjs'
 
 let db
-const mocks = vi.hoisted(() => ({ notifySlack: vi.fn(async () => {}) }))
+const mocks = vi.hoisted(() => ({ notifySlack: vi.fn(async () => {}), zernio: vi.fn(async () => ({})) }))
 vi.mock('../../src/lib/auth-helpers', () => ({ getSupabaseAdmin: () => db, getFriendlyErrorMessage: (e) => String(e?.message || e) }))
+vi.mock('../../netlify/lib/zernio-ads.mjs', async (orig) => ({ ...(await orig()), zernioRequest: mocks.zernio }))
 vi.mock('../../src/pages/api/_lib/server-utils', async (orig) => ({ ...(await orig()), notifySlack: mocks.notifySlack }))
 
 const { runTool } = await import('../../src/lib/producer-api/registry.ts')
@@ -516,6 +517,51 @@ describe('delete_social_post', () => {
   it('finanzas, puerta y solo lectura no eliminan publicaciones (events.write)', async () => {
     await expectForbiddenFor(['finance', 'validator', 'viewer'], 'delete_social_post', { post_id: 1 }, 'social_posts')
     expect(db.tables.social_posts).toHaveLength(4)
+  })
+
+  describe('programadas', () => {
+    const scheduled = (id, ms, zernio) => ({ id, organization_id: 7, event_id: 10, content: `Programada ${id}`, status: 'scheduled', scheduled_for: iso(ms), zernio_post_id: zernio, platforms: ['instagram'], image_urls: [], created_at: '2026-10-05' })
+    beforeEach(() => {
+      mocks.zernio.mockReset()
+      mocks.zernio.mockResolvedValue({})
+    })
+
+    it('con fecha pero nunca enviada a Zernio: se borra sin llamar a Zernio', async () => {
+      db.tables.social_posts.push(scheduled(4, DAY, null))
+      expect(await call('delete_social_post', { post_id: 4 })).toMatchObject({ ok: true, result: { post_id: 4, result: 'deleted', cancelled_in_zernio: false } })
+      expect(mocks.zernio).not.toHaveBeenCalled()
+      expect(db.tables.social_posts.some((p) => p.id === 4)).toBe(false)
+    })
+
+    it('en la cola de Zernio: la cancela ahí y después la borra', async () => {
+      db.tables.social_posts.push(scheduled(5, 2 * DAY, 'zp_5'))
+      expect(await call('delete_social_post', { post_id: 5 })).toMatchObject({ ok: true, result: { cancelled_in_zernio: true } })
+      expect(mocks.zernio).toHaveBeenCalledWith('/posts/zp_5', { method: 'DELETE' })
+      expect(db.tables.social_posts.some((p) => p.id === 5)).toBe(false)
+    })
+
+    it('Zernio falla al cancelar: no se borra y sigue programada', async () => {
+      const { ZernioError } = await import('../../netlify/lib/zernio-ads.mjs')
+      mocks.zernio.mockRejectedValueOnce(new ZernioError(500, { error: 'boom' }))
+      db.tables.social_posts.push(scheduled(6, 2 * DAY, 'zp_6'))
+      expect(await call('delete_social_post', { post_id: 6 })).toMatchObject({ ok: false, code: 'upstream' })
+      expect(db.tables.social_posts.find((p) => p.id === 6).status).toBe('scheduled')
+    })
+
+    it('ya no estaba en Zernio (404): se borra igual', async () => {
+      const { ZernioError } = await import('../../netlify/lib/zernio-ads.mjs')
+      mocks.zernio.mockRejectedValueOnce(new ZernioError(404, { error: 'not found' }))
+      db.tables.social_posts.push(scheduled(7, 2 * DAY, 'zp_7'))
+      expect((await call('delete_social_post', { post_id: 7 })).ok).toBe(true)
+      expect(db.tables.social_posts.some((p) => p.id === 7)).toBe(false)
+    })
+
+    it('su hora ya llegó (puede haber salido): no se toca', async () => {
+      db.tables.social_posts.push(scheduled(8, -60_000, 'zp_8'))
+      expect(await call('delete_social_post', { post_id: 8 })).toMatchObject({ ok: false, code: 'conflict' })
+      expect(mocks.zernio).not.toHaveBeenCalled()
+      expect(db.tables.social_posts.some((p) => p.id === 8)).toBe(true)
+    })
   })
 })
 
