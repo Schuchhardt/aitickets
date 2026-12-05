@@ -92,7 +92,9 @@ Concierto de Primavera (activado el 26-oct, evento el 8-nov a las 12:00): histor
 - Mensaje por etapa: "Faltan 13 días" + fecha y lugar · "Faltan 5 días" + escasez si aplica · "Mañana" + "Última noche
   para comprar" · "Hoy" + hora de inicio y "Entradas en puerta o por DM" · "Agotado" (historia opcional).
 - **Escasez real:** "Quedan N entradas" solo si queda menos del 30% (configurable) y solo la última semana. Nunca un número
-  inventado: se calcula al renderizar.
+  inventado: se calcula al renderizar. Con varias funciones cuenta solo la función de la pieza (sus tipos de entrada
+  propios), porque junto a "sábado 5 · 19:00" el total del evento se lee como lo que queda para el sábado; si hay entradas
+  válidas para cualquier función con cupo, no se puede repartir y usa el total.
 - **Render tardío:** la imagen se genera unas 2 h antes de publicar con los datos vigentes. La vista previa usa los de ese momento.
 - **Vistas previas de piezas pendientes:** no se guardan; se generan al abrirlas. El panel las pide con la sesión (también en el
   calendario de una serie activa) y `get_social_series` / `org_get_social_series` entregan `preview_url`, un link firmado de 24 h
@@ -100,6 +102,9 @@ Concierto de Primavera (activado el 26-oct, evento el 8-nov a las 12:00): histor
   no tienen vista previa en una serie activa: Claude los escribe al programar la pieza para no repetir los anteriores.
 - **Caption del post:** Claude desde la descripción del evento (cambia el ángulo respecto de los anteriores; sin hashtags ni
   links inventados) y siempre termina en "Comenta ENTRADAS y te mandamos el link 📩". Sin IA configurada, texto fijo.
+  Con varias funciones, Claude recibe a qué función invita la pieza ("hoy", "mañana" y "en N días" se cuentan hacia
+  ella), las anteriores agotadas o ya presentadas y las que siguen (`captionFocus`): así no escribe "estrena mañana" un
+  viernes en la noche con el estreno de ese viernes agotado.
 - **Fondo = la portada del evento o una versión de ella** (o la foto base elegida para la serie; sin portada, el
   fotograma del video de portada; sin nada, fondo liso y la tarjeta lo avisa):
   - Si la portada calza con el formato (±10%: vertical 9:16 en la historia, 4:5 en el post), es el fondo a pantalla
