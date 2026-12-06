@@ -32,6 +32,7 @@ const { santiagoToDate } = await import('../../src/pages/api/_lib/server-utils.t
 const webhookRoute = await import('../../src/pages/api/webhooks/zernio.ts')
 const { runAdminTool } = await import('../../src/lib/admin-api/registry.ts')
 const { getAdminTool } = await import('../../src/lib/admin-api/tools/index.ts')
+const { seriesCaptionPrompt } = await import('../../src/lib/aiText.ts')
 
 const SITE = 'https://aitickets.cl'
 const local = (date, time) => santiagoToDate(date, time).toISOString()
@@ -964,5 +965,85 @@ describe('MCP de admin', () => {
     expect(r.changed).toEqual(expect.arrayContaining([{ key: 'default_time', before: '19:30', after: '20:00' }, { key: 'daily_from_days', before: 7, after: 5 }]))
     expect(db.tables.aitickets_platform_settings[0]).toMatchObject({ key: 'social_series_cadence', value: expect.objectContaining({ default_time: '20:00', daily_from_days: 5 }) })
     expect((await S.loadCadenceConfig(db)).default_time).toBe('20:00')
+  })
+})
+
+describe('varias funciones: el texto y el cupo son de la función de la pieza', () => {
+  const threeFunctions = () => {
+    const ev = db.tables.events[0]
+    ev.event_dates = [
+      { id: 101, date: '2026-11-08', start_time: '12:00:00' },
+      { id: 102, date: '2026-11-09', start_time: '19:00:00' },
+      { id: 103, date: '2026-11-10', start_time: '19:00:00' },
+    ]
+    db.tables.event_tickets = [
+      { id: 50, event_id: 2296, event_date_id: 101, ticket_name: 'Domingo', price: 5000, total_quantity: 30, is_gift: false, status: 'available' },
+      { id: 51, event_id: 2296, event_date_id: 102, ticket_name: 'Lunes', price: 5000, total_quantity: 40, is_gift: false, status: 'available' },
+      { id: 52, event_id: 2296, event_date_id: 103, ticket_name: 'Martes', price: 5000, total_quantity: 40, is_gift: false, status: 'available' },
+      { id: 53, event_id: 2296, event_date_id: null, ticket_name: 'Cortesía', price: 0, total_quantity: null, is_gift: true, status: 'available' },
+    ]
+    return ev
+  }
+
+  it('cupo por función: solo con tipos propios y sin entradas generales con cupo', () => {
+    const fn = (id, quantity, sold) => ({ is_system: false, event_date_id: id, quantity, sold })
+    const courtesy = { is_system: true, event_date_id: null, quantity: null, sold: 3 }
+    expect(S.functionRemaining([fn(1, 30, 30), fn(2, 40, 22), fn(2, 10, 10), courtesy], 2)).toEqual({ capacity: 50, remaining: 18 })
+    expect(S.functionRemaining([fn(1, 30, 30), fn(2, null, 5)], 2)).toEqual({ capacity: null, remaining: null })
+    // Sin tipos propios, o con una general que todavía tiene cupo: no se puede decir por función
+    expect(S.functionRemaining([fn(1, 30, 30)], 2)).toBeNull()
+    expect(S.functionRemaining([fn(2, 40, 22), fn(null, 100, 20)], 2)).toBeNull()
+    // Una general agotada ya no se reparte
+    expect(S.functionRemaining([fn(2, 40, 22), fn(null, 100, 100)], 2)).toEqual({ capacity: 40, remaining: 18 })
+  })
+
+  it('"Quedan N entradas" cuenta la función de la pieza, no el evento entero', async () => {
+    threeFunctions()
+    // Evento: 110 de cupo, quedan 28 (25 %, bajo el umbral). Lunes: quedan 18 de 40 (45 %). Martes: 10 de 40 (25 %).
+    db.rpc = async (name) =>
+      name === 'aitickets_ticket_availability'
+        ? { data: [{ ticket_id: 50, sold: 30, pending: 0 }, { ticket_id: 51, sold: 22, pending: 0 }, { ticket_id: 52, sold: 30, pending: 0 }, { ticket_id: 53, sold: 3, pending: 0 }], error: null }
+        : { data: null, error: null }
+    const event = await S.loadSeriesEvent(db, 2296)
+    expect((await S.ticketState(db, event, DEFAULT_CADENCE)).scarcityRemaining).toBe(28)
+    expect((await S.ticketState(db, event, DEFAULT_CADENCE, 102)).scarcityRemaining).toBeNull()
+    expect((await S.ticketState(db, event, DEFAULT_CADENCE, 103)).scarcityRemaining).toBe(10)
+
+    const story = { kind: 'story', variant: 'countdown', days_to_event: 1 }
+    const monday = await S.pieceDataFor(db, {}, event, story, DEFAULT_CADENCE, new Date(local('2026-11-09', '19:00')))
+    expect(monday).toMatchObject({ dateLabel: 'lunes 9 de noviembre', remaining: null })
+    expect(pieceText(monday).scarcity).toBeNull()
+    const tuesday = await S.pieceDataFor(db, {}, event, story, DEFAULT_CADENCE, new Date(local('2026-11-10', '19:00')))
+    expect(pieceText(tuesday).scarcity).toBe('Quedan 10 entradas')
+  })
+
+  it('el caption con IA sabe a qué función invita y que el estreno ya no está a la venta', () => {
+    const ev = threeFunctions()
+    // Se agotó el domingo (aún no empieza): la pieza del día antes invita al lunes
+    const focus = S.captionFocus(ev, new Date(local('2026-11-09', '19:00')), new Date(local('2026-11-08', '09:00')))
+    expect(focus).toBe(
+      [
+        'Invita a la función del lunes 9 de noviembre a las 19:00.',
+        'Agotada, sin entradas: domingo 8 de noviembre a las 12:00.',
+        'El estreno (domingo 8 de noviembre a las 12:00) está agotado: no digas que el evento estrena ni invites a las funciones anteriores.',
+        'Después hay función: martes 10 de noviembre a las 19:00.',
+      ].join('\n'),
+    )
+    // Pasado el estreno: ya se presentó
+    expect(S.captionFocus(ev, new Date(local('2026-11-09', '19:00')), new Date(local('2026-11-08', '20:00')))).toContain('El estreno (domingo 8 de noviembre a las 12:00) ya se presentó')
+    // Hacia el estreno: lo es, y nombra las que siguen
+    expect(S.captionFocus(ev, new Date(local('2026-11-08', '12:00')), new Date(local('2026-11-07', '09:00')))).toBe(
+      'Invita a la función del domingo 8 de noviembre a las 12:00 (el estreno).\nDespués hay función: lunes 9 de noviembre a las 19:00; martes 10 de noviembre a las 19:00.',
+    )
+    // Una sola función o sin ancla: nada que aclarar
+    expect(S.captionFocus({ event_dates: [{ id: 1, date: '2026-11-08', start_time: '12:00:00' }] }, new Date(local('2026-11-08', '12:00')))).toBeNull()
+    expect(S.captionFocus(ev, null)).toBeNull()
+
+    const { system, user } = seriesCaptionPrompt('Evento: Concierto', 1, ['Estrena mañana domingo 8'], focus)
+    expect(system).toContain('la función a la que invita esta publicación (es mañana)')
+    expect(user).toContain(`Función de esta publicación:\n${focus}`)
+    expect(user).toContain('guíate por la de esta publicación')
+    // Sin varias funciones, el texto de siempre
+    expect(seriesCaptionPrompt('Evento: Concierto', 1).system).toContain('Menciona cuándo es (el evento es mañana)')
   })
 })
