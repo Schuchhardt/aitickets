@@ -18,6 +18,7 @@ import { eventOgImagePath } from "../lib/ogImage";
 import { defaultOgImagePath, DEFAULT_OG_CARD } from "../lib/ogPages";
 import { OG_HEIGHT, OG_WIDTH } from "../lib/imageOptimize";
 import { cdnImage, cdnSrcset, EVENT_COVER_SIZES } from "../lib/imageCdn.js";
+import { ownEventOffers } from "../lib/eventJsonLd";
 import { jsonLdString } from "../lib/jsonLd";
 import { bannerMobileCover, COVER_MOBILE_MAX_WIDTH } from "../lib/eventPageSettings";
 
@@ -86,26 +87,6 @@ const buildPlace = (venue: any) => {
   return place;
 };
 
-const buildOffers = () => {
-  // Solo publicar offers si hay entradas a la venta o agotadas (nunca inventar un precio)
-  const tickets = Array.isArray(event.tickets) ? event.tickets : [];
-  if (tickets.length > 0) {
-    return tickets.map((t: any) => ({
-      "@type": "Offer",
-      name: t.ticket_name || "Entrada general",
-      price: Number(t.price) || 0,
-      priceCurrency: "CLP",
-      availability: t.remaining === 0 ? "https://schema.org/SoldOut" : "https://schema.org/InStock",
-      url: canonicalUrl,
-      ...(t.init_date ? { validFrom: new Date(t.init_date).toISOString() } : {}),
-    }));
-  }
-  if (event.sale_state === "sold_out") {
-    return [{ "@type": "Offer", url: canonicalUrl, priceCurrency: "CLP", availability: "https://schema.org/SoldOut" }];
-  }
-  return null;
-};
-
 const generateEventJsonLd = () => {
   if (!event) return null;
   const organizer = event.organization?.name
@@ -125,12 +106,13 @@ const generateEventJsonLd = () => {
           availableLanguage: ["es"],
         },
       };
-  const offers = buildOffers();
   const baseDescription = stripHtml(event.description) || description;
 
   const functions = (Array.isArray(event.dates) ? event.dates : []).filter((d: any) => d.start_iso);
-  const entries = (functions.length ? functions : [{ start_iso: null, end_iso: null, venue: event.venue }]).map(
-    (fn: any) => {
+  // startDate es obligatorio para Google: sin fecha (evento sin funciones ni start_date) no se publica el Event
+  const entries = (functions.length ? functions : [{ id: null, start_iso: null, end_iso: null, venue: event.venue }])
+    .filter((fn: any) => fn.start_iso || event.start_date)
+    .map((fn: any) => {
       const item: any = {
         "@context": "https://schema.org",
         "@type": "Event",
@@ -149,6 +131,8 @@ const generateEventJsonLd = () => {
       else if (event.start_date) item.startDate = event.start_date;
       if (fn.end_iso) item.endDate = fn.end_iso;
       else if (event.end_date) item.endDate = event.end_date;
+      // Ofertas de esta función (src/lib/eventJsonLd.ts): a la venta, por abrir o agotadas, siempre con precio
+      const offers = ownEventOffers(event, fn.id, canonicalUrl);
       if (offers) item.offers = offers;
       // Calificación de quienes asistieron (evento terminado, src/lib/eventReviews.ts)
       const rating = event.reviews?.summary;
@@ -156,8 +140,8 @@ const generateEventJsonLd = () => {
         item.aggregateRating = { "@type": "AggregateRating", ratingValue: rating.average, bestRating: 5, worstRating: 1, ratingCount: rating.count };
       }
       return item;
-    }
-  );
+    });
+  if (!entries.length) return null;
   return jsonLdString(entries);
 };
 

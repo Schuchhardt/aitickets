@@ -12,9 +12,11 @@ import { CATEGORY_STYLE } from "../../../components/panoramas/categoryStyle";
 import Layout from "../../../layouts/Layout.astro";
 import { getSupabaseAdmin } from "../../../lib/auth-helpers";
 import { cachePublicPage } from "../../../lib/cdnCache";
+import { panoramaEventsJsonLd } from "../../../lib/eventJsonLd";
 import { jsonLdString } from "../../../lib/jsonLd";
 import { todayChile } from "../../../lib/market/calendar";
 import { notFound } from "../../../lib/notFound";
+import { defaultOgImagePath, ogCardForPath, ogCardImagePath, ogPageKey } from "../../../lib/ogPages";
 import {
     COMMENT_MAX,
     COMMENT_MIN,
@@ -27,7 +29,6 @@ import {
     priceLabel,
     PROOF_MAX_BYTES,
 } from "../../../lib/panoramas";
-import { zonedDateTimeToISO } from "../../../utils/dateHelpers.js";
 import "../../../styles/global.css";
 
 export const prerender = false;
@@ -63,40 +64,14 @@ const description =
     (price ? ` ${price}.` : "");
 const utm = `utm_source=panoramas&utm_medium=evento&utm_campaign=${p.id}`;
 
-// Datos estructurados: un Event por función próxima (máx. 10) y las migas de pan
-const EVENT_STATUS: Record<string, string> = {
-    scheduled: "https://schema.org/EventScheduled",
-    postponed: "https://schema.org/EventPostponed",
-    cancelled: "https://schema.org/EventCancelled",
-    completed: "https://schema.org/EventScheduled",
-};
-const jsonLd: Record<string, unknown>[] = upcoming.slice(0, 10).map((d) => ({
-    "@context": "https://schema.org",
-    "@type": "Event",
-    name: p.name,
-    startDate: zonedDateTimeToISO(d.date, d.start_time || "00:00") || d.date,
-    ...(d.end_date ? { endDate: d.end_date } : {}),
-    eventStatus: EVENT_STATUS[d.status],
-    eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode",
-    location: {
-        "@type": "Place",
-        name: d.venue || d.city || "Chile",
-        address: { "@type": "PostalAddress", ...(d.commune ? { addressLocality: d.commune } : d.city ? { addressLocality: d.city } : {}), addressCountry: "CL" },
-    },
-    ...(p.image_url ? { image: [p.image_url] } : {}),
-    ...(p.description ? { description: p.description } : {}),
-    ...(p.producer ? { organizer: { "@type": "Organization", name: p.producer } } : {}),
-    ...(p.link
-        ? {
-              offers: {
-                  "@type": "Offer",
-                  url: d.ticket_url || p.link.url,
-                  priceCurrency: "CLP",
-                  ...(p.price.is_free ? { price: 0 } : p.price.min != null ? { price: p.price.min } : {}),
-              },
-          }
-        : {}),
-}));
+// Datos estructurados: un Event por función próxima (máx. 10, src/lib/eventJsonLd.ts) y las migas de pan.
+// Sin afiche, la imagen del Event es la tarjeta de Panoramas (la que se genera en el build, src/lib/ogPages.ts).
+const panoramasCard = ogCardForPath("/panoramas");
+const jsonLd: Record<string, unknown>[] = panoramaEventsJsonLd(p, {
+    pageUrl: `${SITE_URL}${p.path}`,
+    fallbackImage: `${SITE_URL}${panoramasCard ? ogCardImagePath(ogPageKey("/panoramas"), panoramasCard) : defaultOgImagePath()}`,
+    description,
+});
 jsonLd.push({
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
@@ -202,6 +177,7 @@ jsonLd.push({
                                     </div>
                                     <div class="flex items-center gap-3">
                                         {STATUS_LABEL[d.status] && <span class={`text-xs font-semibold rounded-full px-2 py-0.5 ${d.status === "completed" ? "bg-gray-100 text-gray-600" : "bg-amber-100 text-amber-800"}`}>{STATUS_LABEL[d.status]}</span>}
+                                        {!STATUS_LABEL[d.status] && d.sold_out && !d.is_past && <span class="text-xs font-semibold rounded-full px-2 py-0.5 bg-red-100 text-red-700">Agotada</span>}
                                         {d.ticket_url && !d.is_past && d.status !== "cancelled" && d.ticket_url !== p.link?.url && (
                                             <a href={d.ticket_url} target="_blank" rel="nofollow noopener noreferrer" class="text-sm underline">Entradas ↗</a>
                                         )}

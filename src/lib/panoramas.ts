@@ -35,7 +35,7 @@ const LOOKBACK_DAYS = 31;
 
 const PUBLIC_EVENT_COLUMNS =
     "id, name, category, niche, producer_id, ticketing_platform, ticketing_url, price_min, price_max, is_free, source_url, description, image_url, public_status, updated_at";
-const PUBLIC_DATE_COLUMNS = "id, event_id, event_date, start_time, end_date, venue_id, city, city_key, commune, status, ticketing_url";
+const PUBLIC_DATE_COLUMNS = "id, event_id, event_date, start_time, end_date, venue_id, city, city_key, commune, status, sold_out, ticketing_url";
 
 /** Tabla o columna que no existe todavía (deploy preview sin migrar). */
 export const isPanoramaSchemaMissing = (err: any) => isMissingTable(err) || ["42703", "PGRST204"].includes(String(err?.code || ""));
@@ -139,6 +139,8 @@ export type PublicPanoramaDate = {
     city_key: string | null;
     status: "scheduled" | "postponed" | "cancelled" | "completed";
     is_past: boolean;
+    /** Se registró agotada (aitickets_external_event_dates.sold_out): "Agotada" en la página y SoldOut en el JSON-LD. */
+    sold_out: boolean;
     ticket_url: string | null;
 };
 
@@ -206,6 +208,7 @@ export function toPublicDate(d: any, venue: any, today: string): PublicPanoramaD
         city_key: cityKey,
         status,
         is_past: lastDay < today,
+        sold_out: d.sold_out === true,
         ticket_url: httpUrl(d.ticketing_url),
     };
 }
