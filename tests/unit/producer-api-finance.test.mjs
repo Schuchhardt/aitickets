@@ -298,6 +298,14 @@ describe('saldo y retiros', () => {
     expect(absorbed.result.events[0]).toMatchObject({ gross_ticket_sales: 10000, service_fee_absorbed_by_producer: 952, producer_net: 9048 })
   })
 
+  it('get_settlement_report: un reembolso fallido no resta (igual que el saldo)', async () => {
+    db.tables.aitickets_refunds.push({ id: 'r3', organization_id: 7, event_id: 10, order_id: 'o1', kind: 'partial', ticket_amount: 8000, fee_amount: 0, total_amount: 8000, status: 'failed', created_at: iso(-1 * DAY) })
+    const r = (await call('get_settlement_report', { event_id: 10 })).result.events[0]
+    expect(r.refunds_to_buyers).toBe(20000)
+    expect(r.producer_net).toBe(60000)
+    expect(r.producer_net - r.withdrawn).toBe(r.pending_payment)
+  })
+
   it('aislamiento: no ve retiros ni eventos de otra organización', async () => {
     db.tables.aitickets_payouts.push({ id: '00000000-0000-0000-0000-000000000009', organization_id: 8, amount: 5, status: 'requested' })
     expect(await call('get_payout', { payout_id: '00000000-0000-0000-0000-000000000009' })).toMatchObject({ ok: false, code: 'not_found' })

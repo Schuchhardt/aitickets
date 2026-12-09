@@ -917,7 +917,8 @@ const getSettlementReport: ToolDef = {
                 if (o.fee_absorbed) r.service_fee_absorbed_by_producer += fee;
                 else r.service_fee_paid_by_buyers += fee;
             }
-            const eventRefunds = refunds.filter((x) => Number(x.event_id) === l.event_id && x.status !== "cancelled");
+            // Mismo criterio que el saldo (ledger): 'failed' y 'cancelled' no restan
+            const eventRefunds = refunds.filter((x) => Number(x.event_id) === l.event_id && isActiveRefund(x));
             const refundedOrderIds = new Set(eventRefunds.map((x) => String(x.order_id)));
             r.refunds_to_buyers = eventRefunds.reduce((s, x) => s + Math.round(Number(x.ticket_amount) || 0), 0);
             // Reembolsos totales históricos sin fila en aitickets_refunds
