@@ -270,6 +270,15 @@ describe('entradas', () => {
     expect(res).toMatchObject({ ok: false, code: 'invalid_input' })
   })
 
+  it('ventana de venta sin zona horaria se rechaza al crear (igual que al editar)', async () => {
+    const before = db.tables.event_tickets.length
+    expect(await run('create_ticket_type', { event_id: 10, name: 'Preventa', price: 5000, sales_end: '2026-12-20T23:59' })).toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(db.tables.event_tickets).toHaveLength(before)
+    const ok = await run('create_ticket_type', { event_id: 10, name: 'Preventa', price: 5000, sales_end: '2026-12-20T23:59:00-03:00' })
+    expect(ok.ok).toBe(true)
+    expect(db.tables.event_tickets.at(-1).end_date).toBe('2026-12-21T02:59:00.000Z')
+  })
+
   it('eliminar un tipo con ventas lo retira de la venta en vez de borrarlo', async () => {
     db.tables.event_attendees.push({ id: 'a1', event_id: 10, event_ticket_id: 100 })
     const res = await run('delete_ticket_type', { event_id: 10, ticket_type_id: 100 })

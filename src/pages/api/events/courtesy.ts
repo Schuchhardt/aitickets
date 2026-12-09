@@ -40,8 +40,10 @@ export const POST: APIRoute = async (context) => {
             return jsonResponse({ message: `La cantidad debe estar entre 1 y ${MAX_COURTESY_PER_REQUEST}` }, 400);
         }
 
-        const event = await getOwnedEvent<{ id: number; name: string }>(eventId, dbUser.organization_id, "id, name", dbUser.id);
+        const event = await getOwnedEvent<{ id: number; name: string; cancelled_at: string | null }>(eventId, dbUser.organization_id, "id, name, cancelled_at", dbUser.id);
         if (!event) return jsonResponse({ message: "Evento no encontrado o no autorizado" }, 404);
+        // Como issue_complimentary_tickets (MCP): un evento cancelado no emite entradas nuevas
+        if (event.cancelled_at) return jsonResponse({ message: "El evento está cancelado: no se pueden emitir cortesías." }, 409);
 
         // Sin tipo elegido (o "courtesy"): el tipo Cortesía del evento, que se crea la primera vez
         let ticket: { id: number; ticket_name: string } | null = null;

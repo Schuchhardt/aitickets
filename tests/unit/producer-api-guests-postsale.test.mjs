@@ -283,6 +283,26 @@ describe('postventa', () => {
     expect(r.message).toMatch(/soporte/)
   })
 
+  it('refund_order cuenta todos los reembolsos del evento aunque pasen el tope de filas de PostgREST', async () => {
+    const ORDER_B = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    db.tables.event_orders.push({ id: ORDER_B, event_id: 10, attendee_id: 300, status: 'paid', amount: 6000, ticket_qty: 1, ticket_details: [], created_at: '2026-10-03' })
+    for (let i = 0; i < 1001; i++) {
+      db.tables.aitickets_refunds.push({ id: `r${String(i).padStart(5, '0')}`, organization_id: 7, event_id: 10, order_id: ORDER_B, kind: 'partial', ticket_amount: i < 1000 ? 1 : 5000, fee_amount: 0, total_amount: i < 1000 ? 1 : 5000, status: 'requested' })
+    }
+    // 20000 + 6000 vendidos − 6000 reembolsados − 12000 retirados = 8000: no alcanza para reembolsar 10000
+    db.tables.event_withdrawals.push({ id: 1, event_id: 10, amount: 12000, status: 'paid' })
+    // Como PostgREST: una consulta nunca devuelve más de 1000 filas
+    const from = db.from.bind(db)
+    db.from = (table) => {
+      const builder = from(table)
+      const then = builder.then.bind(builder)
+      builder.then = (resolve, reject) => then((res) => resolve(Array.isArray(res?.data) ? { ...res, data: res.data.slice(0, 1000) } : res), reject)
+      return builder
+    }
+    const r = await call('refund_order', { order_id: ORDER_A, ticket_ids: [T1] })
+    expect(r).toMatchObject({ ok: false, code: 'conflict' })
+  })
+
   it('refund_order exige rol de finanzas o dueño', async () => {
     actor.role = 'admin'
     expect((await call('refund_order', { order_id: ORDER_A, ticket_ids: [T1] })).code).toBe('forbidden')

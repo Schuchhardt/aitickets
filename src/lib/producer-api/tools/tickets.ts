@@ -141,7 +141,7 @@ const createTicketType: ToolDef = {
         const people = args.people_per_ticket && args.people_per_ticket > 1 ? Math.min(args.people_per_ticket, MAX_PEOPLE_PER_TICKET) : null;
         if (people) await assertPeopleColumn(ctx);
         const event = await loadOwnedEvent<any>(ctx, args.event_id, "id, status");
-        const normalized = normalizeTicket({ name: args.name, price: args.price, quantity: args.quantity ?? null, initDate: args.sales_start, endDate: args.sales_end });
+        const normalized = normalizeTicket({ name: args.name, price: args.price, quantity: args.quantity ?? null, initDate: isoOrNull(args.sales_start), endDate: isoOrNull(args.sales_end) });
         if (!normalized) throw new ToolError("invalid_input", "Revisa nombre, precio y cantidad.");
         checkWindow(normalized.init_date, normalized.end_date);
         await assertCanSellPaid(ctx, event, { price: normalized.price, total_quantity: normalized.total_quantity });

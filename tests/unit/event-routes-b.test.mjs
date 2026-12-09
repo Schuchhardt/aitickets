@@ -324,6 +324,14 @@ describe('/api/events/courtesy', () => {
     expect(db.tables.event_tickets.filter((t) => t.is_gift)).toHaveLength(1)
   })
 
+  it('evento cancelado: 409 sin emitir (igual que issue_complimentary_tickets)', async () => {
+    db.tables.events.find((e) => e.id === 10).cancelled_at = '2026-11-01T00:00:00Z'
+    expect((await post('producer', BODY)).status).toBe(409)
+    expect(db.tables.event_orders).toHaveLength(0)
+    expect(db.tables.event_attendees).toHaveLength(0)
+    expect(mocks.sendTicketsEmail).not.toHaveBeenCalled()
+  })
+
   it('validaciones: email, nombre y cantidad', async () => {
     expect((await post('producer', { ...BODY, email: 'x' })).status).toBe(400)
     expect((await post('producer', { ...BODY, firstName: '' })).status).toBe(400)

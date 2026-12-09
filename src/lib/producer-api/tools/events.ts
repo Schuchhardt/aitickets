@@ -5,7 +5,7 @@ import { PERMISSION_LABELS, ROLE_LABELS, ROLE_PERMISSIONS } from "../permissions
 import {
     eventIdSchema, loadOwnedEvent, eventPublicUrl, eventDashboardUrl, eventUrls, ticketAvailability, presentTicket, TICKET_SELECT,
     DATE_PATTERN, TIME_PATTERN, fetchAll, DRAFT_URL_NOTE, scopeToEvents, eventDateFields, DATES_NOTE, descriptionDateWarning,
-    rejectCourtesyName, clp, localDateTime, ticketChainInfo,
+    rejectCourtesyName, clp, localDateTime, ticketChainInfo, isoOrNull,
 } from "./common";
 import { isCourtesyOrder, isTransferOrder, orderSoldQty } from "../../orderKinds";
 import { createPreviewLink, incognitoPreviewUrl, listPreviewLinks, revokePreviewLink, PreviewLinkError, PREVIEW_DEFAULT_HOURS } from "../../eventPreview";
@@ -352,8 +352,9 @@ const createEvent: ToolDef = {
                 name: t.name,
                 price: t.price,
                 quantity: t.quantity ?? null,
-                initDate: t.sales_start || null,
-                endDate: t.sales_end || null,
+                // Con zona horaria explícita, como update_ticket_type: sin offset se guardaba como UTC (3-4 h antes en Chile)
+                initDate: isoOrNull(t.sales_start),
+                endDate: isoOrNull(t.sales_end),
                 eventDateId: t.function_index != null ? `f${t.function_index}` : null,
                 maxPerOrder: t.max_per_order,
             })),
