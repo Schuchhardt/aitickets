@@ -598,6 +598,16 @@ describe('POST /api/team/update', () => {
     expect(user(4).email).toBe('eli.nueva@prod.cl')
   })
 
+  it('un admin limitado a algunos eventos no cambia el correo de otro miembro (sí el suyo)', async () => {
+    db.tables.aitickets_event_staff.push({ user_id: 2, event_id: 50 })
+    loginAs('admin')
+    expect((await edit(asIs(4, { email: 'otro@mail.cl' }))).status).toBe(403)
+    expect(user(4).email).not.toBe('otro@mail.cl')
+    expect(db.auth.admin.updateUserById).not.toHaveBeenCalled()
+    expect((await edit(asIs(4, { name: 'Eli Editado' }))).status).toBe(200)
+    expect((await edit(asIs(2, { email: 'bea.nueva@prod.cl' }))).status).toBe(200)
+  })
+
   it('el dueño sí puede cambiar el correo de finanzas y de un admin', async () => {
     loginAs('producer')
     expect((await edit(asIs(3, { email: 'fio.nueva@prod.cl' }))).status).toBe(200)

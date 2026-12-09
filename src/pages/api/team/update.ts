@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 import { getSupabaseAdmin, getFriendlyErrorMessage } from "../../../lib/auth-helpers";
 import { forgetCachedSessionsOfUser, getSessionContext, hasRole, ORG_ADMIN_ROLES } from "../../../lib/supabaseServer";
+import { getStaffEventIds } from "../../../../netlify/lib/event-staff.mjs";
 import { ASSIGNABLE_ROLES, EMAIL_RE, OWNER_ONLY_ROLES, countActiveOrgAdmins, isAiticketsAuthUser, json } from "./_team";
 
 export const POST: APIRoute = async (context) => {
@@ -94,6 +95,13 @@ export const POST: APIRoute = async (context) => {
             [...ORG_ADMIN_ROLES, ...OWNER_ONLY_ROLES].includes(targetUser.role || "")
         ) {
             return json({ error: "Solo el dueño de la cuenta puede cambiar el correo de un administrador o de finanzas" }, 403);
+        }
+        // Un administrador limitado a ciertos eventos no cambia el correo de otros: el miembro puede tener acceso a
+        // eventos fuera de su alcance
+        if (emailChanged && targetUser.id !== currentUser.id && currentUser.role !== "producer") {
+            if ((await getStaffEventIds(supabaseAdmin, currentUser.id)) !== null) {
+                return json({ error: "Con acceso limitado a algunos eventos no puedes cambiar el correo de otro miembro" }, 403);
+            }
         }
         if (emailChanged) {
             const { data: existingUser } = await supabaseAdmin
