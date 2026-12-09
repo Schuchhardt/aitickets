@@ -70,15 +70,20 @@ async function loadOrderTickets(ctx: ToolContext, orderId: string) {
 }
 
 async function loadRefunds(ctx: ToolContext, filter: { orderId?: string; eventId?: number }) {
-    let q = ctx.supabase.from("aitickets_refunds").select("*");
-    if (filter.orderId) q = q.eq("order_id", filter.orderId);
-    if (filter.eventId) q = q.eq("event_id", filter.eventId);
-    const { data, error } = await q;
-    if (error) {
+    // Paginado: PostgREST corta en 1.000 filas sin avisar y un evento grande puede tener más reembolsos (el saldo
+    // que acota refund_order y el plan de cancel_event los necesitan todos)
+    const build = () => {
+        let q = ctx.supabase.from("aitickets_refunds").select("*");
+        if (filter.orderId) q = q.eq("order_id", filter.orderId);
+        if (filter.eventId) q = q.eq("event_id", filter.eventId);
+        return q.order("id", { ascending: true });
+    };
+    try {
+        return await fetchAll<any>(build);
+    } catch (error: any) {
         if (isMissingTable(error)) return [];
         throw error;
     }
-    return (data || []) as any[];
 }
 
 /** Qué pide el checkout del evento (events.checkout_fields); null sin la columna. */
